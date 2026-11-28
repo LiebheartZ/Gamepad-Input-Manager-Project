@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
@@ -43,6 +44,7 @@ public partial class MainWindow : Window
     }
 
     private readonly MainWindowViewModel _viewModel;
+    private readonly System.Windows.Forms.ContextMenuStrip _trayMenu = new();
     private readonly System.Windows.Forms.NotifyIcon _trayIcon;
     private readonly System.Drawing.Icon _trayIconImage;
     private ListBoxItem? _pressedGamepadItem;
@@ -76,18 +78,19 @@ public partial class MainWindow : Window
 
         Width = settings.WindowWidth;
         Height = settings.WindowHeight;
-        var trayMenu = new System.Windows.Forms.ContextMenuStrip();
-        trayMenu.Items.Add("Abrir GDM", null, (_, _) => ShowFromTray());
-        trayMenu.Items.Add("Cerrar GDM", null, (_, _) => RequestExit());
-        string executablePath = Environment.ProcessPath
-            ?? throw new InvalidOperationException("No se pudo localizar el icono del ejecutable de GDM.");
-        _trayIconImage = System.Drawing.Icon.ExtractAssociatedIcon(executablePath)
-            ?? throw new InvalidOperationException("No se pudo cargar el icono de GDM para la bandeja.");
+        // WinForms cancela la apertura si el menú está vacío al hacer clic;
+        // hay que forzar Cancel=false porque siempre se reconstruye con items.
+        _trayMenu.Opening += (_, args) =>
+        {
+            args.Cancel = false;
+            RebuildTrayMenu();
+        };
+        _trayIconImage = LoadTrayIconImage();
         _trayIcon = new System.Windows.Forms.NotifyIcon
         {
             Icon = _trayIconImage,
             Text = "GDM — Gamepad Device Manager",
-            ContextMenuStrip = trayMenu,
+            ContextMenuStrip = _trayMenu,
             Visible = true
         };
         _trayIcon.DoubleClick += (_, _) => ShowFromTray();
@@ -149,6 +152,28 @@ public partial class MainWindow : Window
         _viewModel.HandleSettingsAppliedAsync(previous, current);
 
     public void HideToTray() => Hide();
+
+    /// <summary>
+    /// Carga el icono multi-imagen embebido como recurso WPF. A diferencia de
+    /// Icon.ExtractAssociatedIcon (que solo extrae una resolución del exe),
+    /// System.Drawing.Icon conserva todos los tamaños del .ico para que
+    /// Windows pueda elegir el 16x16 nativo de la bandeja.
+    /// </summary>
+    private static System.Drawing.Icon LoadTrayIconImage()
+    {
+        var stream = System.Windows.Application.GetResourceStream(
+            new Uri("pack://application:,,,/cover256.ico", UriKind.Absolute))?.Stream
+            ?? throw new InvalidOperationException(
+                "No se pudo cargar el icono de recursos de GDM.");
+        try
+        {
+            return new System.Drawing.Icon(stream);
+        }
+        finally
+        {
+            stream.Dispose();
+        }
+    }
 
     /// <summary>
     /// Muestra una notificación como globo del icono de bandeja. Se usa como
@@ -398,6 +423,169 @@ public partial class MainWindow : Window
         return source is null
             ? null
             : ItemsControl.ContainerFromElement(listBox, source) as ListBoxItem;
+    }
+
+    private void RebuildTrayMenu()
+    {
+        _trayMenu.Items.Clear();
+        _trayMenu.Items.Add(TrayMenuItem("Abrir GDM", ShowFromTray));
+
+        ConnectedGamepad[] physicalDevices = _viewModel.ConnectedGamepads
+            .Where(device => !device.IsVirtualGamepad && !device.IsRedundantInterface)
+            .ToArray();
+        if (physicalDevices.Length > 0)
+        {
+            _trayMenu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+            foreach (ConnectedGamepad device in physicalDevices)
+            {
+                VirtualGamepadControllerViewModel? output = FindVirtualOutput(device.DeviceKey);
+                _trayMenu.Items.Add(BuildDeviceMenuItem(device, output));
+            }
+        }
+
+        _trayMenu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+        _trayMenu.Items.Add(TrayMenuItem("Reiniciar GDM", RestartGdm));
+        _trayMenu.Items.Add(TrayMenuItem("Cerrar GDM", RequestExit));
+    }
+
+    private System.Windows.Forms.ToolStripMenuItem BuildDeviceMenuItem(
+        ConnectedGamepad device,
+        VirtualGamepadControllerViewModel? output)
+    {
+        string battery = TrayBatteryLabel(device);
+        string label = string.IsNullOrEmpty(battery)
+            ? device.Name
+            : $"{device.Name} — {battery}";
+        var item = new System.Windows.Forms.ToolStripMenuItem(label);
+
+        if (output is null)
+        {
+            item.DropDownItems.Add(TrayDisabledItem(
+                "Sin configurar en GDM — abre la app para asignar perfil o salida virtual."));
+            return item;
+        }
+
+        item.DropDownItems.Add(TrayDisabledItem($"Perfil: {output.ProfileName}"));
+        item.DropDownItems.Add(TrayDisabledItem(
+            $"Virtual: {output.VirtualGamepadTypeName} · " +
+            (output.IsRunning
+                ? "encendido"
+                : output.IsStarting ? "iniciando…" : "apagado")));
+        item.DropDownItems.Add(new System.Windows.Forms.ToolStripSeparator());
+
+        var profileMenu = new System.Windows.Forms.ToolStripMenuItem("Cambiar perfil");
+        Guid? currentProfileId = output.Record.ProfileId;
+        foreach (ProfileChoice choice in _viewModel.Profiles.AssignmentChoices)
+        {
+            Guid? choiceProfileId = choice.ProfileId;
+            ControllerRecord record = output.Record;
+            var choiceItem = new System.Windows.Forms.ToolStripMenuItem(choice.DisplayName)
+            {
+                Checked = choiceProfileId == currentProfileId
+            };
+            choiceItem.Click += async (_, _) =>
+                await _viewModel.Profiles.AssignProfileToRecordAsync(record, choiceProfileId);
+            profileMenu.DropDownItems.Add(choiceItem);
+        }
+
+        item.DropDownItems.Add(profileMenu);
+        item.DropDownItems.Add(new System.Windows.Forms.ToolStripSeparator());
+
+        if (output.IsRunning)
+        {
+            var stopItem = TrayMenuItem(
+                $"Detener salida virtual ({output.VirtualGamepadTypeName})",
+                () => output.StopCommand.Execute(output));
+            stopItem.Enabled = output.CanStop;
+            item.DropDownItems.Add(stopItem);
+        }
+        else
+        {
+            var startItem = TrayMenuItem(
+                $"Iniciar salida virtual ({output.VirtualGamepadTypeName})",
+                () => output.StartCommand.Execute(output));
+            startItem.Enabled = output.CanStart;
+            item.DropDownItems.Add(startItem);
+        }
+
+        var powerOffItem = TrayMenuItem(
+            "Apagar mando físico",
+            () => output.PowerOffCommand.Execute(output));
+        powerOffItem.Enabled = output.ConnectedDevice is not null;
+        item.DropDownItems.Add(powerOffItem);
+
+        return item;
+    }
+
+    private VirtualGamepadControllerViewModel? FindVirtualOutput(string deviceKey) =>
+        _viewModel.Profiles.VirtualGamepads.FirstOrDefault(
+            candidate => candidate.ConnectedDevice?.DeviceKey == deviceKey);
+
+    private static System.Windows.Forms.ToolStripMenuItem TrayMenuItem(
+        string text,
+        Action onClick)
+    {
+        var item = new System.Windows.Forms.ToolStripMenuItem(text);
+        item.Click += (_, _) => onClick();
+        return item;
+    }
+
+    private static System.Windows.Forms.ToolStripMenuItem TrayDisabledItem(string text) =>
+        new(text) { Enabled = false };
+
+    private static string TrayBatteryLabel(ConnectedGamepad device)
+    {
+        string? core = device.BatteryPercent is int percent
+            ? device.BatteryCharging ? $"{percent}% ⚡" : $"{percent}%"
+            : device.BatteryLevel switch
+            {
+                GamepadBatteryLevel.Wired => "con cable",
+                GamepadBatteryLevel.Charging => "cargando",
+                GamepadBatteryLevel.Empty => "vacía",
+                GamepadBatteryLevel.Low => "baja",
+                GamepadBatteryLevel.Medium => "media",
+                GamepadBatteryLevel.Full => "llena",
+                _ => null
+            };
+        string? transport = device.ConnectionTransportText switch
+        {
+            "Bluetooth" => "BT",
+            "USB" => "USB",
+            _ => null
+        };
+        return string.Join(
+            " · ",
+            new[] { core, transport }.Where(part => !string.IsNullOrEmpty(part)));
+    }
+
+    private void RestartGdm()
+    {
+        string? executablePath = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(executablePath))
+        {
+            return;
+        }
+
+        string workingDirectory = Path.GetDirectoryName(executablePath)
+            ?? AppContext.BaseDirectory;
+        string scriptPath = Path.Combine(
+            Path.GetTempPath(),
+            $"gdm-restart-{Guid.NewGuid():N}.cmd");
+        File.WriteAllText(
+            scriptPath,
+            "@echo off\r\n" +
+            ":wait\r\n" +
+            $"tasklist /FI \"PID eq {Environment.ProcessId}\" /NH | find \"{Environment.ProcessId}\" >nul\r\n" +
+            "if %errorlevel%==0 (timeout /t 1 /nobreak >nul & goto wait)\r\n" +
+            $"start \"\" /D \"{workingDirectory}\" \"{executablePath}\" --minimized\r\n" +
+            "(goto) 2>nul & del \"%~f0\"\r\n");
+        Process.Start(new ProcessStartInfo("cmd.exe", $"/c \"{scriptPath}\"")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WindowStyle = ProcessWindowStyle.Hidden
+        });
+        RequestExit();
     }
 
     private void OpenWindowsGameControllers(object sender, RoutedEventArgs e)

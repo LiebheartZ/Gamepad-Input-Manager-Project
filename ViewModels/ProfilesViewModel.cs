@@ -1678,18 +1678,65 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
     private async Task AssignAsync()
     {
         if (SelectedController is not { } controller ||
-            SelectedAssignmentProfile is not { } choice ||
-            IsBusy ||
-            (_controllerRepository is null &&
-             !_temporaryControllerIds.Contains(controller.ControllerId)))
+            SelectedAssignmentProfile is not { } choice)
         {
             return;
         }
 
-        if (choice.ProfileId is Guid profileId &&
-            !Profiles.Any(profile => profile.ProfileId == profileId))
+        if (choice.ProfileId is Guid choiceId &&
+            !Profiles.Any(profile => profile.ProfileId == choiceId))
         {
             StatusMessage = "Ese perfil ya no está disponible. Selecciona otro perfil.";
+            return;
+        }
+
+        await ApplyAssignmentAsync(
+            controller,
+            choice.ProfileId,
+            choice.ProfileId is null
+                ? $"Se seleccionó el perfil por mando para «{controller.DisplayName}»."
+                : $"Se asignó «{choice.DisplayName}» a «{controller.DisplayName}».");
+    }
+
+    /// <summary>
+    /// Asigna un perfil a un mando desde fuera del editor (por ejemplo, el
+    /// menú de la bandeja). Misma acción permanente que el botón «Asignar»:
+    /// guarda el ProfileId en el registro del mando y reinicia la salida
+    /// virtual si el tipo cambia.
+    /// </summary>
+    public async Task<bool> AssignProfileToRecordAsync(
+        ControllerRecord record,
+        Guid? profileId)
+    {
+        if (IsBusy ||
+            (_controllerRepository is null &&
+             !_temporaryControllerIds.Contains(record.ControllerId)) ||
+            (profileId is Guid id &&
+             !Profiles.Any(profile => profile.ProfileId == id)))
+        {
+            return false;
+        }
+
+        string profileName = profileId is Guid knownId
+            ? Profiles.FirstOrDefault(profile => profile.ProfileId == knownId)?.DisplayName ??
+                "el perfil seleccionado"
+            : "el perfil por mando";
+        await ApplyAssignmentAsync(
+            record,
+            profileId,
+            $"Se asignó «{profileName}» a «{record.DisplayName}» desde la bandeja.");
+        return true;
+    }
+
+    private async Task ApplyAssignmentAsync(
+        ControllerRecord controller,
+        Guid? profileId,
+        string successMessage)
+    {
+        if (IsBusy ||
+            (_controllerRepository is null &&
+             !_temporaryControllerIds.Contains(controller.ControllerId)))
+        {
             return;
         }
 
@@ -1698,7 +1745,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         {
             ControllerRecord updated = controller with
             {
-                ProfileId = choice.ProfileId,
+                ProfileId = profileId,
                 UpdatedAtUtc = DateTimeOffset.UtcNow
             };
             VirtualGamepadControllerViewModel? assignedOutput = VirtualGamepads.FirstOrDefault(
@@ -1727,9 +1774,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 SelectedController = updated;
                 _onControllerUpdated(updated);
             }
-            StatusMessage = choice.ProfileId is null
-                ? $"Se seleccionó el perfil por mando para «{controller.DisplayName}»."
-                : $"Se asignó «{choice.DisplayName}» a «{controller.DisplayName}».";
+            StatusMessage = successMessage;
 
             VirtualGamepadControllerViewModel? output = assignedOutput;
             if (output?.ConnectedDevice is { } assignedDevice &&
@@ -3556,11 +3601,11 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         }
     }
 
-    public Task PowerOffControllerAsync(VirtualGamepadControllerViewModel item)
+    public Task PowerOffControllerAsync(VirtualGamepadControllerViewModel? item)
     {
-        if (item.ConnectedDevice is not { } device)
+        if (item?.ConnectedDevice is not { } device)
         {
-            item.SetStatus("Conecta el mando físico para poder apagarlo.");
+            item?.SetStatus("Conecta el mando físico para poder apagarlo.");
             return Task.CompletedTask;
         }
 

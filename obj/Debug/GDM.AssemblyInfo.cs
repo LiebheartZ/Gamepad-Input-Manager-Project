@@ -12,11 +12,11 @@ using System.Reflection;
 
 [assembly: System.Reflection.AssemblyCompanyAttribute("GDM")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
-[assembly: System.Reflection.AssemblyFileVersionAttribute("292.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("292+260f145faa7f6661fe711f8fa1e8314bc26a6b20")]
+[assembly: System.Reflection.AssemblyFileVersionAttribute("296.0.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("296+0f7148e3cc86f31e00b1514e59e222b119c2ba75")]
 [assembly: System.Reflection.AssemblyProductAttribute("GDM")]
 [assembly: System.Reflection.AssemblyTitleAttribute("GDM")]
-[assembly: System.Reflection.AssemblyVersionAttribute("292.0.0.0")]
+[assembly: System.Reflection.AssemblyVersionAttribute("296.0.0.0")]
 [assembly: System.Runtime.Versioning.TargetPlatformAttribute("Windows10.0.19041.0")]
 [assembly: System.Runtime.Versioning.SupportedOSPlatformAttribute("Windows10.0.19041.0")]
 

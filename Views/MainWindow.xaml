@@ -4,7 +4,7 @@
         xmlns:models="clr-namespace:GDM.Models"
         xmlns:views="clr-namespace:GDM.Views"
         Title="GDM — Gamepad Device Manager"
-        Icon="/cover.ico"
+        Icon="/cover256.ico"
         Width="800"
         Height="600"
         MinWidth="640"
@@ -31,7 +31,7 @@
                             VerticalAlignment="Center">
                     <Image Width="42"
                            Height="42"
-                           Source="/cover.ico"
+                           Source="/cover256.ico"
                            Stretch="Uniform" />
                     <TextBlock Margin="14,0,0,0"
                                VerticalAlignment="Center"
