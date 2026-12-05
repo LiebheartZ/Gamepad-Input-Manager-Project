@@ -211,7 +211,23 @@ public sealed class GitHubUpdateService : IAppUpdateService
     private static string NormalizeVersion(string tagName)
     {
         string trimmed = tagName.Trim().TrimStart('v', 'V');
-        return Version.TryParse(trimmed, out _) ? trimmed : string.Empty;
+        if (Version.TryParse(trimmed, out _))
+        {
+            return trimmed;
+        }
+
+        // Etiquetas de build («b297», «build-297», «GDM-B297»): se toma el
+        // primer grupo de dígitos y se normaliza a major.0.0.0 para que la
+        // comparación de versiones funcione con los builds numerados.
+        var match = System.Text.RegularExpressions.Regex.Match(trimmed, @"\d+");
+        if (match.Success &&
+            int.TryParse(match.Value, out int buildNumber) &&
+            buildNumber > 0)
+        {
+            return $"{buildNumber}.0.0.0";
+        }
+
+        return string.Empty;
     }
 
     private static string? GetString(JsonElement element, string property) =>

@@ -19,6 +19,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private static readonly TimeSpan NormalDevicePollingInterval = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan VirtualOutputDevicePollingInterval = TimeSpan.FromMilliseconds(500);
     private const int HiddenIdleDeviceRefreshMs = 10000;
+    private const long PhysicalPresenceListGraceMs = 5000;
     private long _lastHiddenDeviceRefreshMs;
 
     private TimeSpan VirtualInputPollInterval =>
@@ -37,6 +38,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         }
     }
     private readonly IGamepadDetectionService? _gamepadDetectionService;
+    private readonly IVirtualGamepadService? _virtualGamepadService;
     private readonly IAppLogService? _appLogService;
     private readonly IControllerRepository? _controllerRepository;
     private readonly Func<ControllerRecord, bool>? _confirmRemoveSavedController;
@@ -46,6 +48,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private readonly AsyncCommand _refreshDevicesCommand;
     private readonly AsyncParameterCommand _saveControllerCommand;
     private readonly AsyncParameterCommand _removeSavedControllerCommand;
+    private readonly AsyncParameterCommand _removeSavedTabControllerCommand;
     private readonly IProfileRepository? _profileRepository;
     private readonly IHidHideService _hidHideService;
     private readonly ToastNotificationService _toastService;
@@ -57,6 +60,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private readonly DispatcherTimer _idlePowerOffTimer;
     private readonly DispatcherTimer _bluetoothStatusTimer;
     private readonly Dictionary<Guid, string> _sessionSavedDeviceKeys = [];
+    private readonly Dictionary<string, long> _physicallyMissingSinceMs = new(StringComparer.Ordinal);
     private Task? _controllerInitializationTask;
     private CancellationTokenSource? _refreshCancellation;
     private ConnectedGamepad[]? _lastLoggedDevices;
@@ -66,6 +70,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private bool _deviceNotifyBaselineDone;
     private bool _bluetoothWarningShown;
     private const long DeviceDisconnectNotifyGraceMs = 4000;
+    // Retraso antes de notificar una conexión nueva: da tiempo a que SDL
+    // resuelva la ruta HID y a que IsVirtualGamepad/IsRedundantInterface se
+    // establezcan, para no alertar por mandos virtuales o interfaces duplicadas.
+    private const long NewDeviceNotifyDelayMs = 2500;
+    private readonly Dictionary<string, long> _pendingNewNotify = new(StringComparer.Ordinal);
     private int _isPollQueued;
     private int _isTesterTickRunning;
     private bool _isRefreshing;
@@ -76,12 +85,12 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private bool _hasInitializedAutoStart;
     private bool _hasInitializedDeviceDetection;
     private bool _startupUpdateCheckStarted;
-    private string _currentSection = "Inicio";
-    private string _sectionTitle = "Inicio";
-    private string _sectionDescription = "Base de la nueva versión de Gamepad Device Manager.";
-    private string _statusTitle = "La arquitectura inicial está lista";
+    private string _currentSection = "Mandos";
+    private string _sectionTitle = "Mandos";
+    private string _sectionDescription = "Mandos conectados detectados por SDL2.";
+    private string _statusTitle = "Listo para detectar";
     private string _statusMessage =
-        "La aplicación está organizada por categorías. La detección y configuración de mandos se implementarán en fases posteriores.";
+        "Pulsa Actualizar para consultar los mandos conectados y accesibles a GDM.";
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -89,6 +98,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public ICommand RefreshDevicesCommand => _refreshDevicesCommand;
     public ICommand SaveControllerCommand => _saveControllerCommand;
     public ICommand RemoveSavedControllerCommand => _removeSavedControllerCommand;
+    public ICommand RemoveSavedTabControllerCommand => _removeSavedTabControllerCommand;
     public ObservableCollection<ConnectedGamepad> ConnectedGamepads { get; } = [];
     public ObservableCollection<ControllerRecord> SavedControllers { get; } = [];
     public ObservableCollection<ControllerListItem> ControllerItems { get; } = [];
@@ -241,12 +251,13 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         IVirtualGamepadService? virtualGamepadService = null,
         Func<ConnectedGamepad, bool>? requestElevatedVirtualGamepad = null,
         IHidHideService? hidHideService = null,
-        Func<string>? defaultVirtualGamepadType = null,
         Func<Guid?>? defaultProfileId = null,
         IGlobalPresetRepository? globalPresetRepository = null,
-        Action<string, string>? trayBalloon = null)
+        Action<string, string>? trayBalloon = null,
+        GameInputExtraButtonService? gameInputService = null)
     {
         _gamepadDetectionService = gamepadDetectionService;
+        _virtualGamepadService = virtualGamepadService;
         _appLogService = appLogService;
         _controllerRepository = controllerRepository;
         _profileRepository = profileRepository;
@@ -256,6 +267,13 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         _settingsViewModel = settingsViewModel;
         IGamepadInputService? inputService =
             gamepadInputService ?? gamepadDetectionService as IGamepadInputService;
+        var ledService = new SonyControllerLedService
+        {
+            Diagnostic = message => _appLogService?.Write(
+                DiagnosticLogLevel.Information,
+                "LED",
+                message)
+        };
         _testerViewModel = new TesterViewModel(
             inputService,
             message => _appLogService?.Write(
@@ -264,7 +282,13 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
                 message),
             virtualGamepadService,
             requestElevatedVirtualGamepad,
-            defaultVirtualGamepadType);
+            device => Profiles.ResolveVirtualGamepadTypeForDevice(device),
+            message => _appLogService?.Write(
+                DiagnosticLogLevel.Information,
+                "Tester",
+                message),
+            ledService,
+            gameInputService);
         _hidHideService = hidHideService ?? new HidHideService();
         _toastService = new ToastNotificationService(
             () => System.Windows.Application.Current?.MainWindow?.IsVisible == true,
@@ -300,6 +324,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
                 message,
                 exception));
         _dispatcher = Dispatcher.CurrentDispatcher;
+        GamepadBatteryProbe.Diagnostic = message => _appLogService?.Write(
+            DiagnosticLogLevel.Information,
+            "Batería",
+            message);
         Profiles = new ProfilesViewModel(
             _profileRepository,
             _controllerRepository,
@@ -321,8 +349,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
                 "AutoHide diagnóstico",
                 message,
                 exception),
-            defaultVirtualGamepadType,
-            new SonyControllerLedService(),
+            ledService,
             new ControllerPowerOffService(),
             isDeviceHiddenByGdm: device =>
                 !string.IsNullOrWhiteSpace(device.DevicePath) &&
@@ -331,7 +358,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             saveUnsavedController: SaveUnsavedControllerFromComboAsync,
             notifyEvent: (eventId, title, lines) => _toastService.ShowEvent(eventId, title, lines),
             batteryNotifyRepeatEnabled: () =>
-                _settingsViewModel?.BatteryNotifyRepeatEnabled ?? true);
+                _settingsViewModel?.BatteryNotifyRepeatEnabled ?? true,
+            gameInputService: gameInputService,
+            forwardTriggerEffects: () =>
+                _settingsViewModel?.ForwardTriggerEffects ?? true);
         Updates = new UpdateViewModel(
             new GitHubUpdateService(),
             () => UpdateChannels.Normalize(_settingsViewModel?.UpdateChannel),
@@ -380,6 +410,16 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
                 !IsRefreshing &&
                 !_isSavingController &&
                 !_isRemovingController);
+        _removeSavedTabControllerCommand = new AsyncParameterCommand(
+            parameter => parameter is VirtualGamepadControllerViewModel { IsTemporary: false } tab
+                ? RemoveSavedControllerRecordAsync(tab.Record)
+                : Task.CompletedTask,
+            parameter => parameter is VirtualGamepadControllerViewModel { IsTemporary: false } &&
+                _controllerRepository is not null &&
+                _isControllerDataLoaded &&
+                !IsRefreshing &&
+                !_isSavingController &&
+                !_isRemovingController);
         if (_gamepadDetectionService is not null)
         {
             _pollTimer = new System.Threading.Timer(
@@ -393,6 +433,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
                 TimeSpan.FromMilliseconds(200),
                 TimeSpan.FromMilliseconds(200));
             _gamepadDetectionService.DeviceMembershipChanged += OnSdlDeviceMembershipChanged;
+        }
+
+        if (_virtualGamepadService is not null)
+        {
+            _virtualGamepadService.VirtualParentageChanged += OnVirtualParentageChanged;
         }
 
         _testerInputTimer = new DispatcherTimer(DispatcherPriority.Input, _dispatcher)
@@ -482,34 +527,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             _hasInitializedDeviceDetection = true;
             StartMonitoring();
             await RefreshDevicesAsync(forceRescan: true);
-        }
-    }
-
-    public async Task HandleSettingsAppliedAsync(AppSettings previous, AppSettings current)
-    {
-        if (string.Equals(
-                previous.DefaultVirtualGamepadType,
-                current.DefaultVirtualGamepadType,
-                StringComparison.Ordinal) &&
-            string.Equals(
-                previous.Xbox360ProfileVariant,
-                current.Xbox360ProfileVariant,
-                StringComparison.Ordinal))
-        {
-            return;
-        }
-
-        try
-        {
-            await Profiles.RestartVirtualGamepadsForDefaultTypeAsync();
-        }
-        catch (Exception exception)
-        {
-            _appLogService?.Write(
-                DiagnosticLogLevel.Error,
-                "Mando virtual",
-                "No se pudieron reiniciar las salidas virtuales tras cambiar el tipo predeterminado.",
-                exception);
         }
     }
 
@@ -628,6 +645,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             RebuildControllerItems();
             _saveControllerCommand.NotifyCanExecuteChanged();
             _removeSavedControllerCommand.NotifyCanExecuteChanged();
+            _removeSavedTabControllerCommand.NotifyCanExecuteChanged();
             _refreshDevicesCommand.NotifyCanExecuteChanged();
         }
         catch (InvalidDataException exception)
@@ -682,10 +700,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             await _gamepadDetectionService.InitializeAsync(cancellationToken);
             IReadOnlyList<ConnectedGamepad> devices =
                 await _gamepadDetectionService.EnumerateConnectedAsync(cancellationToken);
+            ConnectedGamepad[] visibleDevices = FilterPhysicallyAbsentDevices(devices);
 
             _ = HideRedundantInterfacesAsync(cancellationToken);
-            HidHide.UpdateDevices(GetAllHidHideDevices(devices));
-            ConnectedGamepad[] displayDevices = MergeHiddenDevices(devices);
+            HidHide.UpdateDevices(GetAllHidHideDevices(visibleDevices));
+            ConnectedGamepad[] displayDevices = MergeHiddenDevices(visibleDevices);
             bool devicesChanged = !ConnectedGamepads.SequenceEqual(displayDevices);
             if (devicesChanged)
             {
@@ -708,27 +727,27 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             NotifyControllerPresenceChanges(displayDevices);
 
             int hiddenCount = displayDevices.Count(device => device.IsHiddenByGdm);
-            StatusTitle = devices.Count == 0
+            StatusTitle = visibleDevices.Length == 0
                 ? hiddenCount == 0
                     ? "SDL2 no ve mandos accesibles"
                     : $"{hiddenCount} mando{(hiddenCount == 1 ? string.Empty : "s")} oculto{(hiddenCount == 1 ? string.Empty : "s")} por HidHide"
-                : $"{devices.Count} mando{(devices.Count == 1 ? string.Empty : "s")} detectado{(devices.Count == 1 ? string.Empty : "s")}" +
+                : $"{visibleDevices.Length} mando{(visibleDevices.Length == 1 ? string.Empty : "s")} detectado{(visibleDevices.Length == 1 ? string.Empty : "s")}" +
                   (hiddenCount > 0
                       ? $" · {hiddenCount} oculto{(hiddenCount == 1 ? string.Empty : "s")}"
                       : string.Empty);
             StatusMessage = hiddenCount > 0
                 ? "Los mandos ocultos por GDM se mantienen en las listas mientras Windows confirme que siguen conectados. SDL puede no permitir leer sus entradas mientras estén ocultos."
-                : devices.Count == 0
+                : visibleDevices.Length == 0
                     ? "SDL2 no detecta mandos accesibles. Si usas DS4Windows o HidHide, el mando físico puede estar oculto para GDM. Añade GDM a la lista de aplicaciones permitidas de HidHide; no hace falta desactivar la protección global."
                     : "La lista incluye dispositivos detectados por SDL2 y conserva los mandos ocultos por GDM mientras sigan conectados.";
 
-            if (_lastLoggedDevices is null || !_lastLoggedDevices.SequenceEqual(devices))
+            if (_lastLoggedDevices is null || !_lastLoggedDevices.SequenceEqual(visibleDevices))
             {
                 _appLogService?.Write(
                     DiagnosticLogLevel.Information,
                     "Mandos",
-                    FormatDeviceChange(devices));
-                _lastLoggedDevices = devices.ToArray();
+                    FormatDeviceChange(visibleDevices));
+                _lastLoggedDevices = visibleDevices;
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -977,6 +996,24 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         }));
     }
 
+    private void OnVirtualParentageChanged()
+    {
+        // Las rutas del virtual se registran de forma asíncrona tras crearlo;
+        // sin este aviso la lista no se reconstruiría hasta el próximo cambio
+        // de dispositivos y el mando quedaría fuera del árbol. Se fuerza el
+        // rescan SDL para que el dispositivo virtual aparezca lo antes posible.
+        _ = _dispatcher.BeginInvoke(async () =>
+        {
+            try
+            {
+                await RefreshDevicesAsync(forceRescan: true);
+            }
+            catch
+            {
+            }
+        });
+    }
+
     private void OnSdlDeviceMembershipChanged()
     {
         _ = System.Windows.Application.Current?.Dispatcher.BeginInvoke(async () =>
@@ -1199,10 +1236,12 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             ),
             _ =>
             (
-                "Inicio",
-                "Base de la nueva versión de Gamepad Device Manager.",
-                "La arquitectura inicial está lista",
-                "La aplicación está organizada por categorías. La detección y configuración de mandos se implementarán en fases posteriores."
+                "Mandos",
+                "Mandos conectados detectados por SDL2.",
+                _gamepadDetectionService is null ? "Detección no configurada" : "Listo para detectar",
+                _gamepadDetectionService is null
+                    ? "El servicio de detección SDL2 no está disponible."
+                    : "Pulsa Actualizar para consultar los mandos conectados y accesibles a GDM."
             )
         };
 
@@ -1405,8 +1444,20 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
 
     public async Task RemoveSavedControllerAsync(ControllerListItem item)
     {
-        if (item.SavedRecord is not { } record ||
-            _controllerRepository is null ||
+        if (item.SavedRecord is { } record)
+        {
+            await RemoveSavedControllerRecordAsync(record);
+        }
+    }
+
+    /// <summary>
+    /// Elimina un mando guardado a partir de su registro: lo usan tanto el
+    /// botón «Eliminar» de la lista de Mandos como el botón ✕ de la
+    /// pestaña del mando en la sección Perfiles.
+    /// </summary>
+    public async Task RemoveSavedControllerRecordAsync(ControllerRecord record)
+    {
+        if (_controllerRepository is null ||
             !_isControllerDataLoaded ||
             _isRemovingController ||
             IsRefreshing ||
@@ -1533,18 +1584,24 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             }
         }
 
+        var builtItems = new List<ControllerListItem>();
         foreach (ControllerRecord record in SavedControllers)
         {
             matchesByControllerId.TryGetValue(record.ControllerId, out ConnectedGamepad? matchingDevice);
-            ControllerItems.Add(WithCurrentLedColor(new ControllerListItem(matchingDevice, record)));
+            builtItems.Add(WithCurrentLedColor(new ControllerListItem(matchingDevice, record)));
         }
 
         foreach (ConnectedGamepad device in ConnectedGamepads)
         {
             if (!matchedDeviceKeys.Contains(device.DeviceKey))
             {
-                ControllerItems.Add(WithCurrentLedColor(new ControllerListItem(device, null)));
+                builtItems.Add(WithCurrentLedColor(new ControllerListItem(device, null)));
             }
+        }
+
+        foreach (ControllerListItem item in OrderControllerItemsByTree(builtItems))
+        {
+            ControllerItems.Add(item);
         }
 
         Profiles.UpdateConnectedControllers(GetProfilesVisibleControllerItems());
@@ -1553,6 +1610,140 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(ShowConnectedGamepads));
         _saveControllerCommand.NotifyCanExecuteChanged();
         _removeSavedControllerCommand.NotifyCanExecuteChanged();
+            _removeSavedTabControllerCommand.NotifyCanExecuteChanged();
+    }
+
+    /// <summary>
+    /// Ordena la lista de mandos en formato árbol: cada mando físico seguido
+    /// de sus mandos virtuales (hijos), que la vista dibuja con una línea
+    /// conectora. Los virtuales sin padre localizado quedan al final.
+    /// </summary>
+    private List<ControllerListItem> OrderControllerItemsByTree(List<ControllerListItem> items)
+    {
+        // Instantánea del mando físico que alimenta cada salida virtual. La
+        // clave SDL del físico puede quedar obsoleta si se reconecta mientras
+        // la sesión sigue viva, así que el padre se resuelve primero por clave
+        // exacta y luego por identidad del dispositivo.
+        // Un dispositivo cuenta como virtual si SDL lo marca como tal o si
+        // casa con una sesión por evidencia fuerte (ruta registrada al crear
+        // el virtual o nombre GDM-…): cubre tipos cuya ruta no lleva el token
+        // HIDMAESTRO, como la función XUSB del Xbox 360.
+        var isVirtualChild = new bool[items.Count];
+        var parentSources = new ConnectedGamepad?[items.Count];
+        for (int i = 0; i < items.Count; i++)
+        {
+            ConnectedGamepad? device = items[i].ConnectedDevice;
+            isVirtualChild[i] = device is not null &&
+                (device.IsVirtualGamepad ||
+                 _virtualGamepadService?.IsConfirmedVirtualDevice(device) == true);
+            parentSources[i] = isVirtualChild[i] &&
+                _virtualGamepadService is not null
+                    ? _virtualGamepadService.GetSourceDeviceForVirtualDevice(device!)
+                    : null;
+        }
+
+        var parentIndexByKey = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int i = 0; i < items.Count; i++)
+        {
+            ConnectedGamepad? device = items[i].ConnectedDevice;
+            if (device is not null &&
+                !isVirtualChild[i] &&
+                !parentIndexByKey.ContainsKey(device.DeviceKey))
+            {
+                parentIndexByKey[device.DeviceKey] = i;
+            }
+        }
+
+        int? ResolveParentIndex(int childIndex)
+        {
+            ConnectedGamepad? source = parentSources[childIndex];
+            if (source is null)
+            {
+                return null;
+            }
+
+            if (parentIndexByKey.TryGetValue(source.DeviceKey, out int byKey))
+            {
+                return byKey;
+            }
+
+            for (int p = 0; p < items.Count; p++)
+            {
+                if (p == childIndex)
+                {
+                    continue;
+                }
+
+                ConnectedGamepad? candidate = items[p].ConnectedDevice;
+                if (candidate is not null &&
+                    !isVirtualChild[p] &&
+                    source.IsSamePhysicalDeviceAs(candidate))
+                {
+                    return p;
+                }
+            }
+
+            return null;
+        }
+
+        var resolvedParentIndex = new int?[items.Count];
+        var childrenByParentIndex = new Dictionary<int, List<int>>();
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (!isVirtualChild[i])
+            {
+                continue;
+            }
+
+            if (ResolveParentIndex(i) is { } parentIndex)
+            {
+                resolvedParentIndex[i] = parentIndex;
+                if (!childrenByParentIndex.TryGetValue(parentIndex, out List<int>? children))
+                {
+                    childrenByParentIndex[parentIndex] = children = [];
+                }
+
+                children.Add(i);
+            }
+        }
+
+        var result = new List<ControllerListItem>(items.Count);
+        var emitted = new bool[items.Count];
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (isVirtualChild[i])
+            {
+                continue;
+            }
+
+            result.Add(items[i]);
+            emitted[i] = true;
+            if (childrenByParentIndex.TryGetValue(i, out List<int>? children))
+            {
+                for (int c = 0; c < children.Count; c++)
+                {
+                    int childIndex = children[c];
+                    int parentIndex = resolvedParentIndex[childIndex]!.Value;
+                    result.Add(items[childIndex] with
+                    {
+                        ParentDeviceKey = items[parentIndex].ConnectedDevice?.DeviceKey ??
+                            parentSources[childIndex]?.DeviceKey,
+                        IsLastTreeChild = c == children.Count - 1
+                    });
+                    emitted[childIndex] = true;
+                }
+            }
+        }
+
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (!emitted[i])
+            {
+                result.Add(items[i]);
+            }
+        }
+
+        return result;
     }
 
     private bool ShowVirtualGamepadsInHiddenTabs =>
@@ -1615,6 +1806,94 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         return ShowVirtualGamepadsInHiddenTabs
             ? ControllerItems
             : ControllerItems.Where(item => item.ConnectedDevice?.IsVirtualGamepad != true);
+    }
+
+    /// <summary>
+    /// SDL puede seguir reportando un mando físico después de que Windows lo
+    /// haya quitado (típico al desemparejar un mando Bluetooth). Se verifica
+    /// la presencia real del nodo PnP; si falta de forma sostenida se excluye
+    /// de las listas. Se usa un periodo de gracia para no ocultar mandos cuyo
+    /// nodo HID aún se está registrando tras conectarse.
+    /// </summary>
+    private ConnectedGamepad[] FilterPhysicallyAbsentDevices(
+        IReadOnlyList<ConnectedGamepad> devices)
+    {
+        long now = Environment.TickCount64;
+        var currentKeys = new HashSet<string>(StringComparer.Ordinal);
+        var kept = new List<ConnectedGamepad>(devices.Count);
+
+        foreach (ConnectedGamepad device in devices)
+        {
+            currentKeys.Add(device.DeviceKey);
+            bool checkable = !device.IsVirtualGamepad &&
+                !string.IsNullOrWhiteSpace(device.DevicePath) &&
+                device.DevicePath.StartsWith(@"\\?\", StringComparison.OrdinalIgnoreCase);
+            if (!checkable)
+            {
+                _physicallyMissingSinceMs.Remove(device.DeviceKey);
+                kept.Add(device);
+                continue;
+            }
+
+            bool present;
+            try
+            {
+                present = _hidHideService.IsPhysicalDevicePresent(device.DevicePath!);
+            }
+            catch (Exception exception) when (
+                exception is InvalidOperationException or
+                System.ComponentModel.Win32Exception or
+                IOException)
+            {
+                _appLogService?.Write(
+                    DiagnosticLogLevel.Warning,
+                    "Mandos",
+                    $"No se pudo confirmar la presencia física de «{device.Name}»; se conserva en la lista.",
+                    exception);
+                _physicallyMissingSinceMs.Remove(device.DeviceKey);
+                kept.Add(device);
+                continue;
+            }
+
+            if (present)
+            {
+                _physicallyMissingSinceMs.Remove(device.DeviceKey);
+                kept.Add(device);
+                continue;
+            }
+
+            if (!_physicallyMissingSinceMs.TryGetValue(device.DeviceKey, out long missingSince))
+            {
+                _physicallyMissingSinceMs[device.DeviceKey] = now;
+                _appLogService?.Write(
+                    DiagnosticLogLevel.Warning,
+                    "Mandos",
+                    $"Windows no ve el dispositivo físico que SDL sigue reportando; se reintentará antes de quitarlo. mando={device.Name}; ruta={device.DevicePath}");
+                kept.Add(device);
+                continue;
+            }
+
+            if (now - missingSince < PhysicalPresenceListGraceMs)
+            {
+                kept.Add(device);
+                continue;
+            }
+
+            _physicallyMissingSinceMs.Remove(device.DeviceKey);
+            _appLogService?.Write(
+                DiagnosticLogLevel.Information,
+                "Mandos",
+                $"Se quitó de la lista un dispositivo que Windows ya no detecta. mando={device.Name}; ruta={device.DevicePath}");
+        }
+
+        foreach (string staleKey in _physicallyMissingSinceMs.Keys
+            .Where(key => !currentKeys.Contains(key))
+            .ToArray())
+        {
+            _physicallyMissingSinceMs.Remove(staleKey);
+        }
+
+        return kept.ToArray();
     }
 
     private ConnectedGamepad[] MergeHiddenDevices(IReadOnlyList<ConnectedGamepad> sdlDevices)
@@ -1916,6 +2195,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         _refreshDevicesCommand.NotifyCanExecuteChanged();
         _saveControllerCommand.NotifyCanExecuteChanged();
         _removeSavedControllerCommand.NotifyCanExecuteChanged();
+            _removeSavedTabControllerCommand.NotifyCanExecuteChanged();
     }
 
     private void SetDetectionError(string title, Exception exception)
@@ -2190,7 +2470,27 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             }
 
             _deviceNotifyStates[pair.Key] = new DeviceNotifyTrack(device);
-            ShowControllerConnectedNotification(device);
+            _pendingNewNotify[pair.Key] = now;
+        }
+
+        // Las conexiones nuevas esperan NewDeviceNotifyDelayMs: si el
+        // dispositivo resulta ser virtual o redundante en una enumeración
+        // posterior, nunca llega a notificarse.
+        foreach (KeyValuePair<string, long> pending in _pendingNewNotify.ToArray())
+        {
+            if (!current.TryGetValue(pending.Key, out ConnectedGamepad? pendingDevice))
+            {
+                _pendingNewNotify.Remove(pending.Key);
+                continue;
+            }
+
+            if (now - pending.Value < NewDeviceNotifyDelayMs)
+            {
+                continue;
+            }
+
+            _pendingNewNotify.Remove(pending.Key);
+            ShowControllerConnectedNotification(pendingDevice);
         }
     }
 
@@ -2251,7 +2551,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
 
         string manufacturer = ResolveManufacturerLabel(device);
         lines.Add($"Fabricante: {manufacturer}");
-        if (device.HasBatteryInfo)
+        // «Batería: sin datos» no aporta nada en la notificación: la línea
+        // solo se muestra cuando hay nivel real o porcentaje.
+        if (device.BatteryPercent is not null ||
+            device.BatteryLevel != GamepadBatteryLevel.Unknown)
         {
             lines.Add(device.BatteryInfoText);
         }
@@ -2280,19 +2583,22 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             ? Profiles.Profiles.FirstOrDefault(profile => profile.ProfileId == profileId)
                   ?.DisplayName ?? "Perfil por mando"
             : ControllerProfile.GlobalPresetName;
-        string virtualType = Profiles.ResolveVirtualGamepadType(record);
+        string? runningVirtualType = Profiles.GetRunningVirtualGamepadTypeForDevice(device);
 
         var lines = new List<string>
         {
             $"Conexión: {device.ConnectionTransportText ?? "Desconocida"}"
         };
-        if (device.HasBatteryInfo)
+        if (device.BatteryPercent is not null ||
+            device.BatteryLevel != GamepadBatteryLevel.Unknown)
         {
             lines.Add(device.BatteryInfoText);
         }
 
         lines.Add($"Perfil: {profileName}");
-        lines.Add($"Mando virtual: {VirtualGamepadTypes.DisplayName(virtualType)}");
+        lines.Add(runningVirtualType is not null
+            ? $"Mando virtual: {VirtualGamepadTypes.DisplayName(runningVirtualType)}"
+            : "Mando virtual: apagado");
 
         _toastService.ShowEvent(
             Models.NotificationEvents.ControllerConnected,
@@ -2303,7 +2609,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     {
         string names = string.Join(
             " + ",
-            buttonIds.Select(id => GamepadControlCatalog.Buttons
+            buttonIds.Select(id => GamepadControlCatalog.AllButtonSources
                 .FirstOrDefault(option => option.Id == id)?.DisplayName ?? id));
         double seconds = holdMilliseconds / 1000d;
         return seconds > 0 ? $"{names} durante {seconds:0.#} s" : names;

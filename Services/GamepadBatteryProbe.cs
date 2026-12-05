@@ -21,6 +21,12 @@ public sealed record BatteryReading(
 /// </summary>
 public static class GamepadBatteryProbe
 {
+    /// <summary>Callback de diagnóstico (lecturas de batería DualSense).</summary>
+    public static Action<string>? Diagnostic { get; set; }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _lastBatteryDiag =
+        new(StringComparer.OrdinalIgnoreCase);
+
     private const int XInputDevTypeGamepad = 0;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -156,6 +162,28 @@ public static class GamepadBatteryProbe
             return new BatteryReading(level, ds4Percent, ds4Charging, false, true);
         }
 
+        // DualSense por HID: el byte de estado del reporte de entrada
+        // (índice 53 en USB 0x01, 55 en BT 0x31) lleva nivel y estado de
+        // carga — funciona también por Bluetooth mientras carga por cable,
+        // cosa que SDL no siempre refleja.
+        if (device.VendorId == 0x054C && IsDualSenseProductId(device.ProductId) &&
+            TryReadDualSenseBattery(device.DevicePath, out int dsPercent, out int dsChargeStatus))
+        {
+            GamepadBatteryLevel level = dsChargeStatus switch
+            {
+                0 => PercentToLevel(dsPercent),
+                1 => GamepadBatteryLevel.Charging,
+                2 => GamepadBatteryLevel.Full,
+                _ => GamepadBatteryLevel.Unknown
+            };
+            if (level != GamepadBatteryLevel.Unknown)
+            {
+                // Con cable aunque esté al 100% el efecto de carga aplica.
+                bool charging = dsChargeStatus is 1 or 2;
+                return new BatteryReading(level, dsPercent, charging, false, true);
+            }
+        }
+
         BatteryReading? sdl3 = TryReadSdl3PowerInfo(joystick);
         if (sdl3 is { } sdl3Reading)
         {
@@ -211,6 +239,9 @@ public static class GamepadBatteryProbe
 
     private static bool IsDs4ProductId(ushort? productId) =>
         productId is 0x05C4 or 0x09CC or 0x0BA0;
+
+    private static bool IsDualSenseProductId(ushort? productId) =>
+        productId is 0x0CE6 or 0x0DF2;
 
     // Los niveles GIP del mando reportan 25% para «batería baja»: el corte en
     // 30% hace que ese valor semántico caiga en Low y dispare la alerta.
@@ -304,6 +335,143 @@ public static class GamepadBatteryProbe
         {
             return -1;
         }
+    }
+
+    /// <summary>
+    /// Lee el byte de estado del DualSense (hid-playstation: status[0]).
+    /// Nibble alto = estado de carga (0 descarga, 1 cargando, 2 lleno,
+    /// 0xA/0xB/0xF error); nibble bajo = nivel 0-10.
+    /// </summary>
+    private static bool TryReadDualSenseBattery(string? devicePath, out int percent, out int chargeStatus)
+    {
+        percent = 0;
+        chargeStatus = -1;
+        if (string.IsNullOrWhiteSpace(devicePath))
+        {
+            return false;
+        }
+
+        void DiagFail(string reason)
+        {
+            int code = -reason.GetHashCode();
+            if (!_lastBatteryDiag.TryGetValue(devicePath, out int lastDiag) || lastDiag != code)
+            {
+                _lastBatteryDiag[devicePath] = code;
+                Diagnostic?.Invoke($"batería DualSense FALLÓ: {reason}");
+            }
+        }
+
+        IntPtr handle = CreateFileW(
+            devicePath,
+            FileGenericRead | FileGenericWrite,
+            FileShareRead | FileShareWrite,
+            IntPtr.Zero,
+            OpenExisting,
+            0,
+            IntPtr.Zero);
+        if (handle == InvalidHandleValue || handle == IntPtr.Zero)
+        {
+            DiagFail($"CreateFile error={Marshal.GetLastWin32Error()}");
+            return false;
+        }
+
+        try
+        {
+            if (!HidD_GetPreparsedData(handle, out IntPtr preparsed))
+            {
+                DiagFail($"GetPreparsedData error={Marshal.GetLastWin32Error()}");
+                return false;
+            }
+
+            int reportLength;
+            try
+            {
+                if (!HidP_GetCaps(preparsed, out HIDP_CAPS caps) || caps.InputReportByteLength == 0)
+                {
+                    DiagFail("GetCaps falló");
+                    return false;
+                }
+                reportLength = caps.InputReportByteLength;
+            }
+            finally
+            {
+                HidD_FreePreparsedData(preparsed);
+            }
+
+            var buffer = new byte[reportLength];
+            if (!HidD_GetInputReport(handle, buffer, (uint)buffer.Length))
+            {
+                DiagFail($"GetInputReport error={Marshal.GetLastWin32Error()}");
+                return false;
+            }
+
+            // Reporte USB 0x01 (64 B): status en el índice 53.
+            // Reporte BT 0x31 (78 B): la traducción de companion es
+            // USB[i] = BT[i+1], así que el mismo campo queda en 54.
+            int statusIndex = buffer[0] switch
+            {
+                0x01 => 53,
+                0x31 => 54,
+                _ => -1
+            };
+            if (statusIndex < 0 || buffer.Length <= statusIndex)
+            {
+                DiagFail($"reporte=0x{buffer[0]:X2} len={buffer.Length} sin status");
+                return false;
+            }
+
+            byte status0 = buffer[statusIndex];
+            percent = Math.Min(((status0 & 0x0F) * 10) + 5, 100);
+            chargeStatus = status0 >> 4;
+            if (_lastBatteryDiag.TryGetValue(devicePath, out int lastDiag) &&
+                lastDiag == status0)
+            {
+                // Sin cambios: no inundar el log en cada sondeo.
+            }
+            else
+            {
+                _lastBatteryDiag[devicePath] = status0;
+                Diagnostic?.Invoke(
+                    $"batería DualSense reporte=0x{buffer[0]:X2} idx={statusIndex} " +
+                    $"status0=0x{status0:X2} carga={chargeStatus} nivel={percent}%");
+            }
+            return chargeStatus <= 0x02;
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+
+    [DllImport("hid.dll", SetLastError = true)]
+    private static extern bool HidD_GetPreparsedData(IntPtr hidDeviceObject, out IntPtr ppPreparsedData);
+
+    [DllImport("hid.dll")]
+    private static extern bool HidD_FreePreparsedData(IntPtr ppPreparsedData);
+
+    [DllImport("hid.dll", SetLastError = true)]
+    private static extern bool HidP_GetCaps(IntPtr preparsedData, out HIDP_CAPS capabilities);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HIDP_CAPS
+    {
+        public ushort Usage;
+        public ushort UsagePage;
+        public ushort InputReportByteLength;
+        public ushort OutputReportByteLength;
+        public ushort FeatureReportByteLength;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 17)]
+        public ushort[] Reserved;
+        public ushort NumberLinkCollectionNodes;
+        public ushort NumberInputButtonCaps;
+        public ushort NumberInputValueCaps;
+        public ushort NumberInputDataIndices;
+        public ushort NumberOutputButtonCaps;
+        public ushort NumberOutputValueCaps;
+        public ushort NumberOutputDataIndices;
+        public ushort NumberFeatureButtonCaps;
+        public ushort NumberFeatureValueCaps;
+        public ushort NumberFeatureDataIndices;
     }
 
     private static bool TryReadDs4Battery(string? devicePath, GamepadConnectionTransport transport, out int percent, out bool charging)

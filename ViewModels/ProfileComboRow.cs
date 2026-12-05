@@ -37,12 +37,17 @@ public sealed class ComboButtonChoice : INotifyPropertyChanged
     }
 }
 
+/// <summary>Opción de perfil para selectores de combo (parámetro de la
+/// acción «cambiar a perfil» y reglas por juego del mando).</summary>
+public sealed record ProfileOption(string Id, string DisplayName);
+
 public sealed class ProfileComboRow : INotifyPropertyChanged
 {
     private string _displayName;
     private bool _requiresHold;
     private string _holdMilliseconds;
     private string _actionType;
+    private string _actionParameter = string.Empty;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -77,6 +82,9 @@ public sealed class ProfileComboRow : INotifyPropertyChanged
             if (SetProperty(ref _actionType, value))
             {
                 PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(UsesTargetButtons)));
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(UsesTypeParameter)));
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(UsesProfileParameter)));
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ActionTypeDisplay)));
             }
         }
     }
@@ -85,6 +93,71 @@ public sealed class ProfileComboRow : INotifyPropertyChanged
     public bool UsesTargetButtons =>
         ActionType == ComboActionTypes.Buttons;
 
+    /// <summary>La acción «tipo específico» necesita elegir el tipo de mando virtual.</summary>
+    public bool UsesTypeParameter =>
+        ActionType == ComboActionTypes.SwitchTypeTo;
+
+    /// <summary>La acción «cambiar a perfil» necesita elegir el perfil de destino.</summary>
+    public bool UsesProfileParameter =>
+        ActionType == ComboActionTypes.SwitchProfile;
+
+    public IReadOnlyList<VirtualGamepadTypeOption> TypeParameterOptions { get; } =
+        VirtualGamepadTypes.ConcreteOptions;
+
+    /// <summary>Perfiles disponibles como destino de la acción «cambiar a perfil».</summary>
+    public IReadOnlyList<ProfileOption> ProfileParameterOptions { get; set; } = [];
+
+    public string ActionParameter
+    {
+        get => _actionParameter;
+        set
+        {
+            if (SetProperty(ref _actionParameter, value ?? string.Empty))
+            {
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ActionParameterDisplay)));
+            }
+        }
+    }
+
+    public string ActionTypeDisplay =>
+        ActionOptions.FirstOrDefault(o => o.Id == _actionType)?.DisplayName ?? _actionType;
+
+    public string ActionParameterDisplay
+    {
+        get
+        {
+            if (UsesProfileParameter)
+            {
+                return ProfileParameterOptions
+                    .FirstOrDefault(option => option.Id == _actionParameter)
+                    ?.DisplayName ?? "Elegir perfil…";
+            }
+
+            return VirtualGamepadTypes.IsSupported(_actionParameter)
+                ? VirtualGamepadTypes.DisplayName(_actionParameter)
+                : "Elegir tipo…";
+        }
+    }
+
+    public string TargetButtonsSummary
+    {
+        get
+        {
+            var names = SelectedTargetButtonIds
+                .Select(InjectedControlCatalog.DisplayNameFor)
+                .Take(3)
+                .ToList();
+            int total = SelectedTargetButtonIds.Count;
+            if (total == 0)
+            {
+                return "Elegir controles…";
+            }
+
+            string joined = string.Join(", ", names);
+            return total > 3 ? $"{joined} +{total - 3} más" : joined;
+        }
+    }
+
     public ProfileComboRow(
         Guid comboId,
         string displayName,
@@ -92,16 +165,18 @@ public sealed class ProfileComboRow : INotifyPropertyChanged
         bool requiresHold,
         int holdMilliseconds,
         string actionType,
-        IEnumerable<string> targetButtonIds)
+        IEnumerable<string> targetButtonIds,
+        string? actionParameter = null)
     {
         ComboId = comboId;
         _displayName = displayName;
         _requiresHold = requiresHold;
         _holdMilliseconds = holdMilliseconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
         _actionType = ComboActionTypes.Normalize(actionType);
+        _actionParameter = actionParameter ?? string.Empty;
         HashSet<string> triggers = new(triggerButtonIds, StringComparer.Ordinal);
         TriggerButtons = new ObservableCollection<ComboButtonChoice>(
-            GamepadControlCatalog.Buttons.Select(button =>
+            GamepadControlCatalog.AllButtonSources.Select(button =>
                 new ComboButtonChoice(button.Id, button.DisplayName, triggers.Contains(button.Id))));
         TargetButtons = [];
         RebuildTargetButtons(GamepadControlCatalog.ButtonTargets, targetButtonIds);
@@ -122,16 +197,27 @@ public sealed class ProfileComboRow : INotifyPropertyChanged
                 continue;
             }
 
-            TargetButtons.Add(new ComboButtonChoice(
+            var choice = new ComboButtonChoice(
                 target.Id,
                 target.DisplayName,
-                selected.Contains(target.Id)));
+                selected.Contains(target.Id));
+            choice.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(ComboButtonChoice.IsSelected))
+                {
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(TargetButtonsSummary)));
+                }
+            };
+            TargetButtons.Add(choice);
         }
 
         foreach (string orphanId in selected.Where(id =>
                      targets.All(target => target.Id != id)))
         {
-            TargetButtons.Add(new ComboButtonChoice(orphanId, $"{orphanId} (no compatible)", true));
+            TargetButtons.Add(new ComboButtonChoice(
+                orphanId,
+                $"{InjectedControlCatalog.DisplayNameFor(orphanId)} (no compatible)",
+                true));
         }
     }
 

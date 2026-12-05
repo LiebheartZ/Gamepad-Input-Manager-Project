@@ -2,10 +2,10 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
-    <Version>296</Version>
-    <AssemblyVersion>296.0.0.0</AssemblyVersion>
-    <FileVersion>296.0.0.0</FileVersion>
-    <InformationalVersion>296</InformationalVersion>
+    <Version>401</Version>
+    <AssemblyVersion>401.0.0.0</AssemblyVersion>
+    <FileVersion>401.0.0.0</FileVersion>
+    <InformationalVersion>399</InformationalVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
@@ -29,11 +29,14 @@
     <Compile Remove="tests\**\*.cs" />
     <Compile Remove="Otros\**\*.cs" />
     <Compile Remove="Tools\**\*.cs" />
+    <Compile Remove="Prototipos\**\*.cs" />
     <None Remove="Tools\**" />
+    <None Remove="Prototipos\**" />
     <Page Remove="Otros\**\*.xaml" />
     <EmbeddedResource Remove="Otros\**" />
     <None Remove="Otros\**" />
     <Resource Include="cover256.ico" />
+    <Resource Include="cover.png" />
     <None Update="ThirdParty\HIDMaestro\2.1.0\LICENSE" CopyToOutputDirectory="PreserveNewest" TargetPath="Licenses\HIDMaestro\LICENSE" />
     <None Update="ThirdParty\HIDMaestro\2.1.0\THIRD-PARTY-NOTICES.txt" CopyToOutputDirectory="PreserveNewest" TargetPath="Licenses\HIDMaestro\THIRD-PARTY-NOTICES.txt" />
     <None Include="ThirdParty\SDL2\2.32.74\README-SDL.txt" CopyToOutputDirectory="PreserveNewest" TargetPath="Licenses\SDL2\README-SDL.txt" />

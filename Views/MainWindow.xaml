@@ -4,7 +4,7 @@
         xmlns:models="clr-namespace:GDM.Models"
         xmlns:views="clr-namespace:GDM.Views"
         Title="GDM — Gamepad Device Manager"
-        Icon="/cover256.ico"
+        Icon="/cover.png"
         Width="800"
         Height="600"
         MinWidth="640"
@@ -31,7 +31,7 @@
                             VerticalAlignment="Center">
                     <Image Width="42"
                            Height="42"
-                           Source="/cover256.ico"
+                           Source="/cover.png"
                            Stretch="Uniform" />
                     <TextBlock Margin="14,0,0,0"
                                VerticalAlignment="Center"
@@ -104,30 +104,25 @@
                         Orientation="Horizontal"
                         VerticalAlignment="Stretch">
                 <Button Command="{Binding NavigateCommand}"
-                        CommandParameter="Inicio"
-                        Content="Inicio"
+                        CommandParameter="Mandos"
+                        Content="Mandos"
                         Style="{StaticResource TopTabButtonStyle}"
-                        Tag="Inicio" />
+                        Tag="Mandos" />
                 <Button Command="{Binding NavigateCommand}"
                         CommandParameter="Bluetooth"
                         Content="Bluetooth"
                         Style="{StaticResource TopTabButtonStyle}"
                         Tag="Bluetooth" />
                 <Button Command="{Binding NavigateCommand}"
-                        CommandParameter="Mandos"
-                        Content="Mandos"
+                        CommandParameter="Perfiles"
+                        Content="Perfiles"
                         Style="{StaticResource TopTabButtonStyle}"
-                        Tag="Mandos" />
+                        Tag="Perfiles" />
                 <Button Command="{Binding NavigateCommand}"
                         CommandParameter="Tester"
                         Content="Tester"
                         Style="{StaticResource TopTabButtonStyle}"
                         Tag="Tester" />
-                <Button Command="{Binding NavigateCommand}"
-                        CommandParameter="Perfiles"
-                        Content="Perfiles"
-                        Style="{StaticResource TopTabButtonStyle}"
-                        Tag="Perfiles" />
                 <Button Command="{Binding NavigateCommand}"
                         CommandParameter="HidHide"
                         Content="HidHide"
@@ -267,118 +262,7 @@
                     </Border>
 
                     <StackPanel Grid.Column="2">
-                        <Border Padding="18"
-                                Background="{DynamicResource PanelBrush}"
-                                BorderBrush="{DynamicResource BorderBrush}"
-                                BorderThickness="1"
-                                CornerRadius="8"
-                                Visibility="{Binding Tester.HasSelectedDevice, Converter={StaticResource BoolToVisibility}}">
-                            <StackPanel>
-                                <TextBlock FontSize="18"
-                                           FontWeight="SemiBold"
-                                           Text="{Binding Tester.SelectedDevice.Name}" />
-                                <TextBlock Margin="0,3,0,0"
-                                           FontSize="11"
-                                           Foreground="{DynamicResource AccentBrush}"
-                                           FontWeight="SemiBold"
-                                           Text="Mando virtual"
-                                           Visibility="{Binding Tester.SelectedDevice.IsVirtualGamepad, Converter={StaticResource BoolToVisibility}}" />
-                                <TextBlock Margin="0,5,0,0"
-                                           Foreground="{DynamicResource SecondaryTextBrush}"
-                                           Text="{Binding Tester.SelectedDevice.HardwareIdLabel}" />
-                                <TextBlock Margin="0,3,0,0"
-                                           FontSize="11"
-                                           Foreground="{DynamicResource SecondaryTextBrush}"
-                                           Text="{Binding Tester.SelectedDevice.DeviceKey}" />
-                                <TextBlock Margin="0,3,0,0"
-                                           FontSize="11"
-                                           Foreground="{DynamicResource SecondaryTextBrush}"
-                                           Text="{Binding Tester.SelectedDevice.SdlGuid, TargetNullValue=GUID SDL no disponible}"
-                                           TextWrapping="Wrap" />
-                                <TextBlock Margin="0,10,0,0"
-                                           FontWeight="SemiBold"
-                                           Text="{Binding Tester.InputStatus}"
-                                           TextWrapping="Wrap" />
-                                <TextBlock Margin="0,8,0,0"
-                                           FontSize="11"
-                                           Foreground="{DynamicResource SecondaryTextBrush}"
-                                           Text="{Binding Tester.SelectedDevice.DevicePath, TargetNullValue=Ruta no disponible}"
-                                           TextWrapping="Wrap" />
-                                <TextBlock Margin="0,3,0,0"
-                                           FontSize="11"
-                                           Foreground="{DynamicResource SecondaryTextBrush}"
-                                           Text="{Binding Tester.SelectedDevice.SerialNumber, TargetNullValue=Número de serie no disponible}" />
-                                <TextBlock Margin="0,3,0,0"
-                                           FontSize="11"
-                                           Foreground="{DynamicResource SecondaryTextBrush}"
-                                           Text="{Binding Tester.SelectedDevice.BatteryInfoText}"
-                                           Visibility="{Binding Tester.SelectedDevice.HasBatteryInfo, Converter={StaticResource BoolToVisibility}}" />
-                                <TextBlock Margin="0,3,0,0"
-                                           FontSize="11"
-                                           Foreground="{DynamicResource SecondaryTextBrush}"
-                                           Text="Firmware: no disponible mediante la API SDL actual." />
-                                <TextBlock Margin="0,12,0,4"
-                                           FontSize="12"
-                                           FontWeight="SemiBold"
-                                           Text="Probar vibración" />
-                                <WrapPanel>
-                                    <Button MinWidth="110"
-                                            Margin="0,0,8,0"
-                                            Command="{Binding Tester.RumbleWeakCommand}"
-                                            Content="Vibración suave"
-                                            ToolTip="Rumble suave durante 600 ms" />
-                                    <Button MinWidth="110"
-                                            Margin="0,0,8,0"
-                                            Command="{Binding Tester.RumbleStrongCommand}"
-                                            Content="Vibración fuerte"
-                                            ToolTip="Rumble fuerte durante 900 ms" />
-                                    <Button MinWidth="90"
-                                            Command="{Binding Tester.RumbleStopCommand}"
-                                            Content="Detener"
-                                            ToolTip="Detiene la vibración del mando" />
-                                </WrapPanel>
-                                 <TextBlock Margin="0,14,0,4"
-                                            FontSize="12"
-                                            FontWeight="SemiBold"
-                                            Text="Movimiento" />
-                                 <TextBlock FontSize="11"
-                                            Foreground="{DynamicResource SecondaryTextBrush}"
-                                            Text="{Binding Tester.MotionSensorsText}"
-                                            TextWrapping="Wrap" />
-                                 <StackPanel Margin="0,8,0,0"
-                                             Orientation="Horizontal"
-                                             Visibility="{Binding Tester.HasMotionData, Converter={StaticResource BoolToVisibility}}">
-                                     <Canvas Width="124" Height="124">
-                                         <Border Width="124" Height="124"
-                                                 Background="{DynamicResource PanelRaisedBrush}"
-                                                 BorderBrush="{DynamicResource SecondaryTextBrush}"
-                                                 BorderThickness="1"
-                                                 CornerRadius="10" />
-                                         <Ellipse Width="14" Height="14"
-                                                  Fill="{DynamicResource AccentBrush}"
-                                                  Canvas.Left="{Binding Tester.MotionDotLeft}"
-                                                  Canvas.Top="{Binding Tester.MotionDotTop}"
-                                                  ToolTip="Nivel de inclinación (acelerómetro)" />
-                                     </Canvas>
-                                     <StackPanel Margin="14,0,0,0" VerticalAlignment="Center">
-                                         <TextBlock FontSize="11"
-                                                    FontFamily="Consolas"
-                                                    Text="{Binding Tester.MotionAccelText}" />
-                                         <TextBlock Margin="0,6,0,0"
-                                                    FontSize="11"
-                                                    FontFamily="Consolas"
-                                                    Text="{Binding Tester.MotionGyroText}" />
-                                         <TextBlock Margin="0,8,0,0"
-                                                    FontSize="10"
-                                                    Foreground="{DynamicResource SecondaryTextBrush}"
-                                                    Text="La burbuja muestra la inclinación del mando."
-                                                    TextWrapping="Wrap" />
-                                     </StackPanel>
-                                 </StackPanel>
-                            </StackPanel>
-                        </Border>
-
-                        <Border Margin="0,12,0,0"
+                        <Border
                                 Padding="18"
                                 Background="{DynamicResource PanelBrush}"
                                 BorderBrush="{DynamicResource BorderBrush}"
@@ -408,7 +292,7 @@
                                               StrokeThickness="2"
                                               StrokeLineJoin="Round" />
                                         <Border Canvas.Left="92"
-                                                Canvas.Top="20"
+                                                Canvas.Top="34"
                                                 Width="94"
                                                 Height="18"
                                                 BorderBrush="{DynamicResource SecondaryTextBrush}"
@@ -426,7 +310,7 @@
                                             </Border.Style>
                                         </Border>
                                         <Border Canvas.Left="274"
-                                                Canvas.Top="20"
+                                                Canvas.Top="34"
                                                 Width="94"
                                                 Height="18"
                                                 BorderBrush="{DynamicResource SecondaryTextBrush}"
@@ -510,7 +394,7 @@
                                                  StrokeThickness="1"
                                                  IsHitTestVisible="False" />
                                         <Border Canvas.Left="92"
-                                                Canvas.Top="43"
+                                                Canvas.Top="10"
                                                 Width="94"
                                                 Height="14"
                                                 Background="{DynamicResource PanelBrush}"
@@ -519,21 +403,21 @@
                                                 CornerRadius="5"
                                                 ClipToBounds="True" />
                                         <Border Canvas.Left="94"
-                                                Canvas.Top="45"
+                                                Canvas.Top="12"
                                                 Width="{Binding Tester.LeftTriggerVisualWidth}"
                                                 Height="10"
                                                 Background="{DynamicResource ConnectedStatusBrush}"
                                                 CornerRadius="4"
                                                 IsHitTestVisible="False" />
                                         <TextBlock Canvas.Left="98"
-                                                   Canvas.Top="44"
+                                                   Canvas.Top="11"
                                                    FontSize="8"
                                                    FontWeight="SemiBold"
                                                    Foreground="{DynamicResource PrimaryTextBrush}"
                                                    Text="L2"
                                                    IsHitTestVisible="False" />
                                         <Border Canvas.Left="274"
-                                                Canvas.Top="43"
+                                                Canvas.Top="10"
                                                 Width="94"
                                                 Height="14"
                                                 Background="{DynamicResource PanelBrush}"
@@ -542,14 +426,14 @@
                                                 CornerRadius="5"
                                                 ClipToBounds="True" />
                                         <Border Canvas.Left="276"
-                                                Canvas.Top="45"
+                                                Canvas.Top="12"
                                                 Width="{Binding Tester.RightTriggerVisualWidth}"
                                                 Height="10"
                                                 Background="{DynamicResource ConnectedStatusBrush}"
                                                 CornerRadius="4"
                                                 IsHitTestVisible="False" />
                                         <TextBlock Canvas.Left="358"
-                                                   Canvas.Top="44"
+                                                   Canvas.Top="11"
                                                    FontSize="8"
                                                    FontWeight="SemiBold"
                                                    Foreground="{DynamicResource PrimaryTextBrush}"
@@ -599,8 +483,36 @@
                                                  Canvas.Top="{Binding Tester.TouchpadFinger1Top}"
                                                  Visibility="{Binding Tester.TouchpadFinger1Visible, Converter={StaticResource BoolToVisibility}}"
                                                  IsHitTestVisible="False" />
+                                        <Border Canvas.Left="219"
+                                                Canvas.Top="170"
+                                                Width="22"
+                                                Height="8"
+                                                BorderBrush="{DynamicResource SecondaryTextBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="3"
+                                                Visibility="{Binding Tester.ShowMiscButton, Converter={StaticResource BoolToVisibility}}">
+                                            <Border.Style>
+                                                <Style TargetType="Border">
+                                                    <Setter Property="Background" Value="{DynamicResource PanelBrush}" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Tester.IsMiscPressed}" Value="True">
+                                                            <Setter Property="Background" Value="{DynamicResource ConnectedStatusBrush}" />
+                                                            <Setter Property="BorderBrush" Value="{DynamicResource ConnectedStatusBrush}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Border.Style>
+                                            <TextBlock HorizontalAlignment="Center"
+                                                       VerticalAlignment="Center"
+                                                       FontSize="6"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource PrimaryTextBrush}"
+                                                       Text="MIC"
+                                                       IsHitTestVisible="False" />
+                                        </Border>
+                                        <Canvas Visibility="{Binding Tester.ShowXboxLayout, Converter={StaticResource BoolToVisibility}}">
                                         <Border Canvas.Left="194"
-                                                Canvas.Top="119"
+                                                Canvas.Top="118"
                                                 Width="30"
                                                 Height="17"
                                                 BorderBrush="{DynamicResource SecondaryTextBrush}"
@@ -625,7 +537,110 @@
                                                        Text="−" />
                                         </Border>
                                         <Border Canvas.Left="236"
-                                                Canvas.Top="119"
+                                                Canvas.Top="118"
+                                                Width="30"
+                                                Height="17"
+                                                BorderBrush="{DynamicResource SecondaryTextBrush}"
+                                                BorderThickness="1.5"
+                                                CornerRadius="8">
+                                            <Border.Style>
+                                                <Style TargetType="Border">
+                                                    <Setter Property="Background" Value="{DynamicResource PanelBrush}" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Tester.IsStartPressed}" Value="True">
+                                                            <Setter Property="Background" Value="{DynamicResource ConnectedStatusBrush}" />
+                                                            <Setter Property="BorderBrush" Value="{DynamicResource ConnectedStatusBrush}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Border.Style>
+                                            <TextBlock HorizontalAlignment="Center"
+                                                       VerticalAlignment="Center"
+                                                       FontSize="10"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource PrimaryTextBrush}"
+                                                       Text="≡" />
+                                        </Border>
+                                        <Ellipse Canvas.Left="217"
+                                                 Canvas.Top="88"
+                                                 Width="26"
+                                                 Height="26"
+                                                 Stroke="{DynamicResource SecondaryTextBrush}"
+                                                 StrokeThickness="2">
+                                            <Ellipse.Style>
+                                                <Style TargetType="Ellipse">
+                                                    <Setter Property="Fill" Value="{DynamicResource PanelBrush}" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Tester.IsHomePressed}" Value="True">
+                                                            <Setter Property="Fill" Value="{DynamicResource ConnectedStatusBrush}" />
+                                                            <Setter Property="Stroke" Value="{DynamicResource ConnectedStatusBrush}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Ellipse.Style>
+                                        </Ellipse>
+                                        <Path Data="M 223,101 L 237,101 M 230,94 L 230,108"
+                                              Stroke="{DynamicResource SecondaryTextBrush}"
+                                              StrokeThickness="2"
+                                              StrokeStartLineCap="Round"
+                                              StrokeEndLineCap="Round"
+                                              IsHitTestVisible="False" />
+                                        <Border Canvas.Left="213"
+                                                Canvas.Top="140"
+                                                Width="34"
+                                                Height="14"
+                                                BorderBrush="{DynamicResource SecondaryTextBrush}"
+                                                BorderThickness="1.5"
+                                                CornerRadius="4"
+                                                Visibility="{Binding Tester.ShowShareXbox, Converter={StaticResource BoolToVisibility}}">
+                                            <Border.Style>
+                                                <Style TargetType="Border">
+                                                    <Setter Property="Background" Value="{DynamicResource PanelBrush}" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Tester.IsSharePressed}" Value="True">
+                                                            <Setter Property="Background" Value="{DynamicResource ConnectedStatusBrush}" />
+                                                            <Setter Property="BorderBrush" Value="{DynamicResource ConnectedStatusBrush}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Border.Style>
+                                            <TextBlock HorizontalAlignment="Center"
+                                                       VerticalAlignment="Center"
+                                                       FontSize="8"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource PrimaryTextBrush}"
+                                                       Text="SHARE"
+                                                       IsHitTestVisible="False" />
+                                        </Border>
+                                        </Canvas>
+                                        <Canvas Visibility="{Binding Tester.ShowSonyLayout, Converter={StaticResource BoolToVisibility}}">
+                                        <Border Canvas.Left="194"
+                                                Canvas.Top="114"
+                                                Width="30"
+                                                Height="17"
+                                                BorderBrush="{DynamicResource SecondaryTextBrush}"
+                                                BorderThickness="1.5"
+                                                CornerRadius="8">
+                                            <Border.Style>
+                                                <Style TargetType="Border">
+                                                    <Setter Property="Background" Value="{DynamicResource PanelBrush}" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Tester.IsSelectPressed}" Value="True">
+                                                            <Setter Property="Background" Value="{DynamicResource ConnectedStatusBrush}" />
+                                                            <Setter Property="BorderBrush" Value="{DynamicResource ConnectedStatusBrush}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Border.Style>
+                                            <TextBlock HorizontalAlignment="Center"
+                                                       VerticalAlignment="Center"
+                                                       FontSize="10"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource PrimaryTextBrush}"
+                                                       Text="−" />
+                                        </Border>
+                                        <Border Canvas.Left="236"
+                                                Canvas.Top="114"
                                                 Width="30"
                                                 Height="17"
                                                 BorderBrush="{DynamicResource SecondaryTextBrush}"
@@ -673,6 +688,34 @@
                                               StrokeStartLineCap="Round"
                                               StrokeEndLineCap="Round"
                                               IsHitTestVisible="False" />
+                                        </Canvas>
+                                        <Border Canvas.Left="150"
+                                                Canvas.Top="64"
+                                                Width="32"
+                                                Height="13"
+                                                BorderBrush="{DynamicResource SecondaryTextBrush}"
+                                                BorderThickness="1.5"
+                                                CornerRadius="4"
+                                                Visibility="{Binding Tester.ShowShareSony, Converter={StaticResource BoolToVisibility}}">
+                                            <Border.Style>
+                                                <Style TargetType="Border">
+                                                    <Setter Property="Background" Value="{DynamicResource PanelBrush}" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Tester.IsSharePressed}" Value="True">
+                                                            <Setter Property="Background" Value="{DynamicResource ConnectedStatusBrush}" />
+                                                            <Setter Property="BorderBrush" Value="{DynamicResource ConnectedStatusBrush}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Border.Style>
+                                            <TextBlock HorizontalAlignment="Center"
+                                                       VerticalAlignment="Center"
+                                                       FontSize="7"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource PrimaryTextBrush}"
+                                                       Text="SHARE"
+                                                       IsHitTestVisible="False" />
+                                        </Border>
                                         <Border Canvas.Left="90"
                                                 Canvas.Top="75"
                                                 Width="24"
@@ -915,6 +958,179 @@
                             </StackPanel>
                         </Border>
 
+                        <Border Margin="0,12,0,0" Padding="18"
+                                Background="{DynamicResource PanelBrush}"
+                                BorderBrush="{DynamicResource BorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Visibility="{Binding Tester.HasSelectedDevice, Converter={StaticResource BoolToVisibility}}">
+                            <StackPanel>
+                                <TextBlock FontSize="18"
+                                           FontWeight="SemiBold"
+                                           Text="{Binding Tester.SelectedDevice.Name}" />
+                                <TextBlock Margin="0,3,0,0"
+                                           FontSize="11"
+                                           Foreground="{DynamicResource AccentBrush}"
+                                           FontWeight="SemiBold"
+                                           Text="Mando virtual"
+                                           Visibility="{Binding Tester.SelectedDevice.IsVirtualGamepad, Converter={StaticResource BoolToVisibility}}" />
+                                <TextBlock Margin="0,5,0,0"
+                                           Foreground="{DynamicResource SecondaryTextBrush}"
+                                           Text="{Binding Tester.SelectedDevice.HardwareIdLabel}" />
+                                <TextBlock Margin="0,3,0,0"
+                                           FontSize="11"
+                                           Foreground="{DynamicResource SecondaryTextBrush}"
+                                           Text="{Binding Tester.SelectedDevice.DeviceKey}" />
+                                <TextBlock Margin="0,3,0,0"
+                                           FontSize="11"
+                                           Foreground="{DynamicResource SecondaryTextBrush}"
+                                           Text="{Binding Tester.SelectedDevice.SdlGuid, TargetNullValue=GUID SDL no disponible}"
+                                           TextWrapping="Wrap" />
+                                <TextBlock Margin="0,10,0,0"
+                                           FontWeight="SemiBold"
+                                           Text="{Binding Tester.InputStatus}"
+                                           TextWrapping="Wrap" />
+                                <TextBlock Margin="0,8,0,0"
+                                           FontSize="11"
+                                           Foreground="{DynamicResource SecondaryTextBrush}"
+                                           Text="{Binding Tester.SelectedDevice.DevicePath, TargetNullValue=Ruta no disponible}"
+                                           TextWrapping="Wrap" />
+                                <TextBlock Margin="0,3,0,0"
+                                           FontSize="11"
+                                           Foreground="{DynamicResource SecondaryTextBrush}"
+                                           Text="{Binding Tester.SelectedDevice.SerialNumber, TargetNullValue=Número de serie no disponible}" />
+                                <TextBlock Margin="0,3,0,0"
+                                           FontSize="11"
+                                           Foreground="{DynamicResource SecondaryTextBrush}"
+                                           Text="{Binding Tester.SelectedDevice.BatteryInfoText}"
+                                           Visibility="{Binding Tester.SelectedDevice.HasBatteryInfo, Converter={StaticResource BoolToVisibility}}" />
+                                <TextBlock Margin="0,3,0,0"
+                                           FontSize="11"
+                                           Foreground="{DynamicResource SecondaryTextBrush}"
+                                           Text="Firmware: no disponible mediante la API SDL actual." />
+                                <TextBlock Margin="0,12,0,4"
+                                           FontSize="12"
+                                           FontWeight="SemiBold"
+                                           Text="Probar vibración" />
+                                <WrapPanel>
+                                    <Button MinWidth="110"
+                                            Margin="0,0,8,0"
+                                            Command="{Binding Tester.RumbleWeakCommand}"
+                                            Content="Vibración suave"
+                                            ToolTip="Rumble suave durante 600 ms" />
+                                    <Button MinWidth="110"
+                                            Margin="0,0,8,0"
+                                            Command="{Binding Tester.RumbleStrongCommand}"
+                                            Content="Vibración fuerte"
+                                            ToolTip="Rumble fuerte durante 900 ms" />
+                                    <Button MinWidth="90"
+                                            Command="{Binding Tester.RumbleStopCommand}"
+                                            Content="Detener"
+                                            ToolTip="Detiene la vibración del mando" />
+                                </WrapPanel>
+                                <TextBlock Margin="0,14,0,4"
+                                           FontSize="12"
+                                           FontWeight="SemiBold"
+                                           Text="Probar gatillos" />
+                                <WrapPanel Visibility="{Binding Tester.ShowAdaptiveTriggerTests, Converter={StaticResource BoolToVisibility}}">
+                                    <Button MinWidth="130"
+                                            Margin="0,0,8,0"
+                                            Command="{Binding Tester.TriggerWeaponLeftCommand}"
+                                            Content="Izq. firme"
+                                            ToolTip="Gatillo adaptativo izquierdo con resistencia de arma durante 4 s" />
+                                    <Button MinWidth="130"
+                                            Margin="0,0,8,0"
+                                            Command="{Binding Tester.TriggerWeaponRightCommand}"
+                                            Content="Der. firme"
+                                            ToolTip="Gatillo adaptativo derecho con resistencia de arma durante 4 s" />
+                                    <Button MinWidth="130"
+                                            Margin="0,0,8,0"
+                                            Command="{Binding Tester.TriggerVibrationLeftCommand}"
+                                            Content="Izq. vibrando"
+                                            ToolTip="Gatillo adaptativo izquierdo en vibración durante 4 s" />
+                                    <Button MinWidth="130"
+                                            Margin="0,0,8,0"
+                                            Command="{Binding Tester.TriggerVibrationRightCommand}"
+                                            Content="Der. vibrando"
+                                            ToolTip="Gatillo adaptativo derecho en vibración durante 4 s" />
+                                    <Button MinWidth="130"
+                                            Margin="0,0,8,0"
+                                            Command="{Binding Tester.TriggerFeedbackLeftCommand}"
+                                            Content="Izq. resistencia"
+                                            ToolTip="Resistencia constante en el gatillo izquierdo durante 4 s" />
+                                    <Button MinWidth="130"
+                                            Margin="0,0,8,0"
+                                            Command="{Binding Tester.TriggerFeedbackRightCommand}"
+                                            Content="Der. resistencia"
+                                            ToolTip="Resistencia constante en el gatillo derecho durante 4 s" />
+                                    <Button MinWidth="120"
+                                            Command="{Binding Tester.TriggerOffCommand}"
+                                            Content="Apagar gatillos"
+                                            ToolTip="Desactiva los efectos de gatillo del DualSense" />
+                                </WrapPanel>
+                                <WrapPanel Visibility="{Binding Tester.ShowImpulseTriggerTests, Converter={StaticResource BoolToVisibility}}">
+                                    <Button MinWidth="120"
+                                            Margin="0,0,8,0"
+                                            Command="{Binding Tester.ImpulseLeftCommand}"
+                                            Content="Impulse izq."
+                                            ToolTip="Vibración del gatillo izquierdo al 100 % durante 900 ms (GameInput)" />
+                                    <Button MinWidth="120"
+                                            Margin="0,0,8,0"
+                                            Command="{Binding Tester.ImpulseRightCommand}"
+                                            Content="Impulse der."
+                                            ToolTip="Vibración del gatillo derecho al 100 % durante 900 ms (GameInput)" />
+                                    <Button MinWidth="120"
+                                            Command="{Binding Tester.ImpulseBothCommand}"
+                                            Content="Impulse ambos"
+                                            ToolTip="Vibración de ambos gatillos al 100 % durante 900 ms (GameInput)" />
+                                </WrapPanel>
+                                <TextBlock Margin="0,6,0,0"
+                                           FontSize="11"
+                                           Foreground="{DynamicResource SecondaryTextBrush}"
+                                           Text="Gatillos adaptativos en DualSense · impulse triggers en Xbox. Los efectos de prueba se desactivan solos a los pocos segundos."
+                                           Visibility="{Binding Tester.ShowNoTriggerTests, Converter={StaticResource InverseBoolToVisibility}}"
+                                           TextWrapping="Wrap" />
+                                 <TextBlock Margin="0,14,0,4"
+                                            FontSize="12"
+                                            FontWeight="SemiBold"
+                                            Text="Movimiento" />
+                                 <TextBlock FontSize="11"
+                                            Foreground="{DynamicResource SecondaryTextBrush}"
+                                            Text="{Binding Tester.MotionSensorsText}"
+                                            TextWrapping="Wrap" />
+                                 <StackPanel Margin="0,8,0,0"
+                                             Orientation="Horizontal"
+                                             Visibility="{Binding Tester.HasMotionData, Converter={StaticResource BoolToVisibility}}">
+                                     <Canvas Width="124" Height="124">
+                                         <Border Width="124" Height="124"
+                                                 Background="{DynamicResource PanelRaisedBrush}"
+                                                 BorderBrush="{DynamicResource SecondaryTextBrush}"
+                                                 BorderThickness="1"
+                                                 CornerRadius="10" />
+                                         <Ellipse Width="14" Height="14"
+                                                  Fill="{DynamicResource AccentBrush}"
+                                                  Canvas.Left="{Binding Tester.MotionDotLeft}"
+                                                  Canvas.Top="{Binding Tester.MotionDotTop}"
+                                                  ToolTip="Nivel de inclinación (acelerómetro)" />
+                                     </Canvas>
+                                     <StackPanel Margin="14,0,0,0" VerticalAlignment="Center">
+                                         <TextBlock FontSize="11"
+                                                    FontFamily="Consolas"
+                                                    Text="{Binding Tester.MotionAccelText}" />
+                                         <TextBlock Margin="0,6,0,0"
+                                                    FontSize="11"
+                                                    FontFamily="Consolas"
+                                                    Text="{Binding Tester.MotionGyroText}" />
+                                         <TextBlock Margin="0,8,0,0"
+                                                    FontSize="10"
+                                                    Foreground="{DynamicResource SecondaryTextBrush}"
+                                                    Text="La burbuja muestra la inclinación del mando."
+                                                    TextWrapping="Wrap" />
+                                     </StackPanel>
+                                 </StackPanel>
+                            </StackPanel>
+                        </Border>
+
                         <Border Padding="20"
                                 Background="{DynamicResource PanelBrush}"
                                 BorderBrush="{DynamicResource BorderBrush}"
@@ -984,33 +1200,107 @@
                                      Visibility="{Binding ShowConnectedGamepads, Converter={StaticResource BoolToVisibility}}">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                                   <Border Margin="0,0,0,10"
-                                           Padding="18"
-                                           Background="{DynamicResource PanelBrush}"
-                                           BorderBrush="{DynamicResource BorderBrush}"
-                                           BorderThickness="1"
-                                           CornerRadius="8">
-                                       <Grid>
-                                           <Grid.ColumnDefinitions>
-                                               <ColumnDefinition Width="*" />
-                                               <ColumnDefinition Width="Auto" />
-                                               <ColumnDefinition Width="Auto" />
-                                           </Grid.ColumnDefinitions>
-                                           <StackPanel>
-                                               <StackPanel Orientation="Horizontal">
-                                                   <Border Width="20"
-                                                           Height="20"
-                                                           Margin="0,0,10,0"
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid Width="26"
+                                      Visibility="{Binding IsTreeChild, Converter={StaticResource BoolToVisibility}}">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition />
+                                        <RowDefinition />
+                                    </Grid.RowDefinitions>
+                                    <Border Grid.RowSpan="2"
+                                            Width="1.5"
+                                            Margin="9,0,0,0"
+                                            HorizontalAlignment="Left"
+                                            Background="{DynamicResource BorderBrush}"
+                                            Visibility="{Binding IsLastTreeChild, Converter={StaticResource InverseBoolToVisibility}}" />
+                                    <Border Grid.Row="0"
+                                            Width="1.5"
+                                            Margin="9,0,0,0"
+                                            HorizontalAlignment="Left"
+                                            VerticalAlignment="Stretch"
+                                            Background="{DynamicResource BorderBrush}"
+                                            Visibility="{Binding IsLastTreeChild, Converter={StaticResource BoolToVisibility}}" />
+                                    <Border Grid.Row="1"
+                                            Width="17"
+                                            Height="1.5"
+                                            Margin="9,0,0,0"
+                                            HorizontalAlignment="Left"
+                                            VerticalAlignment="Top"
+                                            Background="{DynamicResource BorderBrush}" />
+                                </Grid>
+                                <Border Grid.Column="1"
+                                        Margin="0,0,0,10"
+                                        Padding="18"
+                                        Background="{DynamicResource PanelBrush}"
+                                        BorderBrush="{DynamicResource BorderBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="8">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <StackPanel Orientation="Horizontal">
+                                                <Border Width="10"
+                                                        Height="10"
+                                                        Margin="0,3,7,0"
+                                                        VerticalAlignment="Center"
+                                                        CornerRadius="2"
+                                                        Visibility="{Binding IsVirtualGamepad, Converter={StaticResource InverseBoolToVisibility}}">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Setter Property="Background" Value="{DynamicResource BorderBrush}" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsConnected}" Value="True">
+                                                                    <Setter Property="Background" Value="{DynamicResource ConnectedStatusBrush}" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                </Border>
+                                                <TextBlock VerticalAlignment="Center"
+                                                           FontSize="16"
+                                                           FontWeight="SemiBold"
+                                                           Text="{Binding Name}" />
+                                            </StackPanel>
+                                            <TextBlock Margin="0,6,0,0"
+                                                       Foreground="{DynamicResource SecondaryTextBrush}"
+                                                       Text="{Binding HardwareIdLabel}" />
+                                               <TextBlock Margin="0,3,0,0"
+                                                          FontSize="11"
+                                                          Foreground="{DynamicResource SecondaryTextBrush}"
+                                                          Text="{Binding DeviceKey}"
+                                                          Visibility="{Binding IsConnected, Converter={StaticResource BoolToVisibility}}" />                                               <TextBlock Margin="0,3,0,0"
+                                                          FontSize="11"
+                                                          Foreground="{DynamicResource SecondaryTextBrush}"
+                                                          Text="{Binding BatteryInfoText}"
+                                                          Visibility="{Binding HasBatteryInfo, Converter={StaticResource BoolToVisibility}}" />
+                                               <StackPanel Margin="0,6,0,0"
+                                                           Orientation="Horizontal">
+                                                   <TextBlock VerticalAlignment="Center"
+                                                              FontSize="11"
+                                                              Foreground="{DynamicResource SecondaryTextBrush}"
+                                                              Text="LED" />
+                                                   <Border Width="16"
+                                                           Height="16"
+                                                           Margin="6,0,0,0"
                                                            VerticalAlignment="Center"
                                                            BorderBrush="{DynamicResource BorderBrush}"
                                                            BorderThickness="1"
-                                                           CornerRadius="4">
+                                                           CornerRadius="3"
+                                                           ToolTip="Color del LED que GDM tiene aplicado en el mando">
                                                        <Grid>
                                                            <Border Background="White"
-                                                                   CornerRadius="3"
+                                                                   CornerRadius="2"
                                                                    Visibility="{Binding HasLedColor, Converter={StaticResource InverseBoolToVisibility}}" />
-                                                           <Border Width="26"
-                                                                   Height="2.5"
+                                                           <Border Width="20"
+                                                                   Height="2"
                                                                    Background="#E53935"
                                                                    HorizontalAlignment="Center"
                                                                    VerticalAlignment="Center"
@@ -1021,27 +1311,11 @@
                                                                </Border.RenderTransform>
                                                            </Border>
                                                            <Border Background="{Binding LedColorBrush}"
-                                                                   CornerRadius="3"
+                                                                   CornerRadius="2"
                                                                    Visibility="{Binding HasLedColor, Converter={StaticResource BoolToVisibility}}" />
                                                        </Grid>
                                                    </Border>
-                                                   <TextBlock VerticalAlignment="Center"
-                                                              FontSize="16"
-                                                              FontWeight="SemiBold"
-                                                              Text="{Binding Name}" />
                                                </StackPanel>
-                                               <TextBlock Margin="0,6,0,0"
-                                                          Foreground="{DynamicResource SecondaryTextBrush}"
-                                                          Text="{Binding HardwareIdLabel}" />
-                                               <TextBlock Margin="0,3,0,0"
-                                                          FontSize="11"
-                                                          Foreground="{DynamicResource SecondaryTextBrush}"
-                                                          Text="{Binding DeviceKey}"
-                                                          Visibility="{Binding IsConnected, Converter={StaticResource BoolToVisibility}}" />                                               <TextBlock Margin="0,3,0,0"
-                                                          FontSize="11"
-                                                          Foreground="{DynamicResource SecondaryTextBrush}"
-                                                          Text="{Binding BatteryInfoText}"
-                                                          Visibility="{Binding HasBatteryInfo, Converter={StaticResource BoolToVisibility}}" />
                                            </StackPanel>
                                            <TextBlock Grid.Column="1"
                                                       Margin="16,0,0,0"
@@ -1068,6 +1342,7 @@
                                            </StackPanel>
                                        </Grid>
                                    </Border>
+                            </Grid>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
@@ -1169,7 +1444,7 @@
                                                         VerticalAlignment="Center"
                                                         Command="{Binding ToggleCommand}"
                                                         Content="{Binding ToggleButtonText}"
-                                                        ToolTip="Agrega el mando a la lista negra de HidHide. Si sigue oculto al cerrar GDM depende de la opción «Mostrar los mandos ocultos al cerrar GDM» en Ajustes > Mandos."
+                                                        ToolTip="Agrega el mando a la lista negra de HidHide. Los mandos ocultados manualmente permanecen ocultos al cerrar GDM."
                                                         IsEnabled="{Binding CanManage}" />
                                             </Grid>
                                         </Border>
@@ -1195,7 +1470,6 @@
                     <TabControl SelectedIndex="{Binding Settings.SelectedCategoryIndex, Mode=TwoWay}">
                         <TabItem Header="General" />
                         <TabItem Header="Interfaz" />
-                        <TabItem Header="Mandos" />
                         <TabItem Header="Dependencias" />
                         <TabItem Header="Acerca de" />
                         <TabItem Header="Actualizaciones" />
@@ -1249,6 +1523,17 @@
                                            FontSize="11"
                                            Foreground="{DynamicResource SecondaryTextBrush}"
                                            Text="Al cerrar GDM por completo se pide confirmación con la opción de no volver a mostrar el aviso. Desactiva esta casilla para suprimirla permanentemente."
+                                           TextWrapping="Wrap" />
+                                <TextBlock Margin="0,18,0,5"
+                                           FontSize="12"
+                                           Text="Vibración de gatillos" />
+                                <CheckBox Margin="0,6,0,0"
+                                          Content="Reenviar efectos de gatillo al mando físico"
+                                          IsChecked="{Binding Settings.ForwardTriggerEffects, Mode=TwoWay}" />
+                                <TextBlock Margin="24,6,0,0"
+                                           FontSize="11"
+                                           Foreground="{DynamicResource SecondaryTextBrush}"
+                                           Text="Reenvía la vibración de gatillos que el juego envía al mando virtual: impulse triggers en mandos Xbox y gatillos adaptativos en DualSense. Si el mando físico no soporta el efecto, solo se ignora esa señal."
                                            TextWrapping="Wrap" />
                             </StackPanel>
 
@@ -1323,49 +1608,6 @@
                                            TextWrapping="Wrap" />
                             </StackPanel>
 
-                            <StackPanel Visibility="{Binding Settings.IsControllersCategory, Converter={StaticResource BoolToVisibility}}">
-                                <TextBlock FontSize="16"
-                                           FontWeight="SemiBold"
-                                           Text="Configuración de mandos" />
-                                <TextBlock Margin="0,10,0,0"
-                                           Foreground="{DynamicResource SecondaryTextBrush}"
-                                           Text="Guarda mandos desde la pestaña Mandos. Configura inicio automático, perfiles, remapeo desde Perfiles."
-                                           TextWrapping="Wrap" />
-
-                                <TextBlock Margin="0,14,0,5"
-                                           FontSize="12"
-                                           Text="Tipo de mando virtual predeterminado" />
-                                <ComboBox Width="220"
-                                          HorizontalAlignment="Left"
-                                          ItemsSource="{Binding Settings.VirtualGamepadTypeOptions}"
-                                          DisplayMemberPath="DisplayName"
-                                          SelectedValuePath="Id"
-                                          SelectedValue="{Binding Settings.DefaultVirtualGamepadType, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                                <TextBlock Margin="0,6,0,0"
-                                           FontSize="11"
-                                           Foreground="{DynamicResource SecondaryTextBrush}"
-                                           Text="«Automático» elige DualShock 4 para mandos PlayStation y Xbox 360 para Xbox; si no se detecta el fabricante usa Xbox 360. Los perfiles pueden anularlo con su propio tipo."
-                                           TextWrapping="Wrap" />
-                                <TextBlock Margin="0,12,0,5"
-                                           FontSize="12"
-                                           Text="Perfil HIDMaestro para Xbox 360" />
-                                <ComboBox Width="220"
-                                          HorizontalAlignment="Left"
-                                          ItemsSource="{Binding Settings.Xbox360VariantOptions}"
-                                          DisplayMemberPath="DisplayName"
-                                          SelectedValuePath="Id"
-                                          SelectedValue="{Binding Settings.Xbox360ProfileVariant, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                                <TextBlock Margin="0,6,0,0"
-                                           FontSize="11"
-                                           Foreground="{DynamicResource SecondaryTextBrush}"
-                                           Text="Perfil que HIDMaestro usa para crear el mando virtual Xbox 360. Se aplica al iniciar o reiniciar cualquier salida Xbox 360, incluidas las de perfiles que usan ese tipo."
-                                           TextWrapping="Wrap" />
-                                <TextBlock Margin="0,12,0,0"
-                                           Foreground="{DynamicResource SecondaryTextBrush}"
-                                           Text="La vibración y el movimiento (acelerómetro/giróscopo, solo DualShock 4) se configuran por mando en Perfiles > Otros."
-                                           TextWrapping="Wrap" />
-                            </StackPanel>
-
                             <StackPanel Visibility="{Binding Settings.IsDependenciesCategory, Converter={StaticResource BoolToVisibility}}">
                                 <TextBlock FontSize="16"
                                            FontWeight="SemiBold"
@@ -1397,6 +1639,19 @@
                                 <TextBlock Margin="0,8,0,0"
                                            Foreground="{DynamicResource SecondaryTextBrush}"
                                            Text="Creado por LiebheartZ." />
+                                <TextBlock Margin="0,18,0,4"
+                                           FontSize="13"
+                                           FontWeight="SemiBold"
+                                           Text="Mandos probados por el desarrollador" />
+                                <TextBlock FontSize="11"
+                                           Foreground="{DynamicResource SecondaryTextBrush}"
+                                           Text="DualShock 4 · DualSense · Xbox One S · Terios T3"
+                                           TextWrapping="Wrap" />
+                                <TextBlock Margin="0,6,0,0"
+                                           FontSize="11"
+                                           Foreground="{DynamicResource SecondaryTextBrush}"
+                                           Text="Otros mandos HID compatibles suelen funcionar, pero solo los listados están verificados."
+                                           TextWrapping="Wrap" />
                             </StackPanel>
 
                             <StackPanel Visibility="{Binding Settings.IsUpdatesCategory, Converter={StaticResource BoolToVisibility}}">
@@ -1666,6 +1921,15 @@
                                                     Content="{Binding ActionLabel}"
                                                     Visibility="{Binding IsPaired, Converter={StaticResource InverseBoolToVisibility}}" />
                                             <Button Padding="12,5"
+                                                    MinWidth="90"
+                                                    Margin="8,0,0,0"
+                                                    IsEnabled="{Binding IsBusy, Converter={StaticResource InverseBool}}"
+                                                    Command="{Binding ConnectCommand}"
+                                                    CommandParameter="{Binding}"
+                                                    Content="Conectar"
+                                                    ToolTip="Fuerza la conexión del dispositivo para que Windows instale sus servicios (necesario si quedó emparejado pero el mando no aparece en Mandos)"
+                                                    Visibility="{Binding IsPaired, Converter={StaticResource BoolToVisibility}}" />
+                                            <Button Padding="12,5"
                                                     MinWidth="110"
                                                     Margin="8,0,0,0"
                                                     IsEnabled="{Binding IsBusy, Converter={StaticResource InverseBool}}"
@@ -1789,15 +2053,52 @@
                                 BorderThickness="0">
                         <TabControl.ItemTemplate>
                             <DataTemplate>
-                                <StackPanel>
-                                    <TextBlock FontWeight="SemiBold"
-                                               Text="{Binding DisplayName}"
-                                               TextWrapping="Wrap" />
-                                    <TextBlock Margin="0,2,0,0"
-                                               FontSize="10"
-                                               Foreground="{DynamicResource SecondaryTextBrush}"
-                                               Text="{Binding ConnectionStatus}" />
-                                </StackPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Border Width="10"
+                                            Height="10"
+                                            Margin="0,0,7,0"
+                                            VerticalAlignment="Center"
+                                            CornerRadius="2"
+                                            Visibility="{Binding ShowTabConnectionBadge, Converter={StaticResource BoolToVisibility}}">
+                                        <Border.Style>
+                                            <Style TargetType="Border">
+                                                <Setter Property="Background" Value="{DynamicResource BorderBrush}" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsConnected}" Value="True">
+                                                        <Setter Property="Background" Value="{DynamicResource ConnectedStatusBrush}" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Border.Style>
+                                    </Border>
+                                    <StackPanel Grid.Column="1"
+                                                VerticalAlignment="Center">
+                                        <TextBlock FontWeight="SemiBold"
+                                                   Text="{Binding DisplayName}"
+                                                   TextWrapping="Wrap" />
+                                        <TextBlock Margin="0,2,0,0"
+                                                   FontSize="10"
+                                                   Foreground="{DynamicResource SecondaryTextBrush}"
+                                                   Text="{Binding ConnectionStatus}" />
+                                    </StackPanel>
+                                    <Button Grid.Column="2"
+                                            Width="20"
+                                            Height="20"
+                                            Padding="0"
+                                            Margin="6,0,0,0"
+                                            VerticalAlignment="Center"
+                                            FontSize="11"
+                                            Content="✕"
+                                            ToolTip="Eliminar mando guardado"
+                                            Visibility="{Binding CanDeleteFromTab, Converter={StaticResource BoolToVisibility}}"
+                                            Command="{Binding DataContext.RemoveSavedTabControllerCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                            CommandParameter="{Binding}" />
+                                </Grid>
                             </DataTemplate>
                         </TabControl.ItemTemplate>
                         <TabControl.ContentTemplate>
@@ -1844,6 +2145,33 @@
                                                            FontSize="11"
                                                            Foreground="{DynamicResource SecondaryTextBrush}"
                                                            Text="{Binding VirtualGamepadTypeName, StringFormat=Tipo: {0}}" />
+                                                <TextBlock Margin="0,8,0,4"
+                                                           FontSize="12"
+                                                           Text="Tipo de mando virtual" />
+                                                <ComboBox Width="220"
+                                                          HorizontalAlignment="Left"
+                                                          ItemsSource="{Binding VirtualTypeOptions}"
+                                                          DisplayMemberPath="DisplayName"
+                                                          SelectedValuePath="Id"
+                                                          SelectedValue="{Binding VirtualGamepadTypeSelection, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                                <TextBlock Margin="0,4,0,0"
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource SecondaryTextBrush}"
+                                                           Text="«Automático» elige según el fabricante del mando (Ajuste global → Mando virtual). El cambio se aplica la próxima vez que inicie la salida virtual."
+                                                           TextWrapping="Wrap" />
+                                                <StackPanel Orientation="Horizontal"
+                                                            Margin="0,6,0,0"
+                                                            Visibility="{Binding IsVirtualTypeOverridden, Converter={StaticResource BoolToVisibility}}">
+                                                    <TextBlock Text="Tipo virtual: personalizado"
+                                                               FontSize="11"
+                                                               VerticalAlignment="Center" />
+                                                    <Button Margin="8,0,0,0"
+                                                            Padding="8,2"
+                                                            FontSize="10"
+                                                            Content="Usar ajuste global"
+                                                            Command="{Binding ResetSettingCommand}"
+                                                            CommandParameter="virtualType" />
+                                                </StackPanel>
                                                 <TextBlock Margin="0,5,0,0"
                                                            FontSize="11"
                                                            Text="{Binding StatusMessage}"
@@ -1891,19 +2219,6 @@
                                                                 Content="Usar ajuste global"
                                                                 Command="{Binding ResetSettingCommand}"
                                                                 CommandParameter="vibration" />
-                                                    </StackPanel>
-                                                    <StackPanel Orientation="Horizontal"
-                                                                Margin="0,0,10,4"
-                                                                Visibility="{Binding IsKeepHiddenOverridden, Converter={StaticResource BoolToVisibility}}">
-                                                        <TextBlock Text="Mantener oculto: personalizado"
-                                                                   FontSize="11"
-                                                                   VerticalAlignment="Center" />
-                                                        <Button Margin="8,0,0,0"
-                                                                Padding="8,2"
-                                                                FontSize="10"
-                                                                Content="Usar ajuste global"
-                                                                Command="{Binding ResetSettingCommand}"
-                                                                CommandParameter="keepHidden" />
                                                     </StackPanel>
                                                 </WrapPanel>
                                             </StackPanel>
@@ -1970,24 +2285,12 @@
                                                           SelectedValuePath="Value"
                                                           SelectedValue="{Binding ProfileLoadVibrationState, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                                             </StackPanel>
-                                            <StackPanel Margin="0,0,14,8"
-                                                        VerticalAlignment="Center">
-                                                <TextBlock FontSize="12"
-                                                           Text="Mantener oculto" />
-                                                <ComboBox Width="170"
-                                                          Margin="0,4,0,0"
-                                                          HorizontalAlignment="Left"
-                                                          ItemsSource="{Binding TriStateOptions}"
-                                                          DisplayMemberPath="Label"
-                                                          SelectedValuePath="Value"
-                                                          SelectedValue="{Binding KeepHiddenState, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                                            </StackPanel>
                                         </WrapPanel>
                                                 </StackPanel>
                                     </Border>
                                         </StackPanel>
                                     </TabItem>
-                                    <TabItem Header="Perfil">
+                                    <TabItem Header="Remapeo">
                                         <StackPanel Margin="16,14,16,16">
                                     <Border Margin="0,14,0,0"
                                             Padding="14"
@@ -2022,6 +2325,64 @@
                                                        TextWrapping="Wrap" />
                                         </StackPanel>
                                     </Border>
+                                    <Border Margin="0,14,0,0"
+                                            Padding="14"
+                                            Background="{DynamicResource PanelBrush}"
+                                            BorderBrush="{DynamicResource BorderBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="8"
+                                            Visibility="{Binding CanEditGameProfileRules, Converter={StaticResource BoolToVisibility}}">
+                                        <StackPanel>
+                                            <TextBlock FontSize="16"
+                                                       FontWeight="SemiBold"
+                                                       Text="Perfiles por juego" />
+                                            <TextBlock Margin="0,5,0,10"
+                                                       FontSize="11"
+                                                       Foreground="{DynamicResource SecondaryTextBrush}"
+                                                       Text="Mientras el programa indicado esté en primer plano, este mando usa el perfil elegido de forma temporal y vuelve al suyo al salir. Tiene prioridad sobre las reglas del ajuste global."
+                                                       TextWrapping="Wrap" />
+                                            <ItemsControl Margin="0,6,0,0"
+                                                          ItemsSource="{Binding GameProfileRuleRows}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <StackPanel Orientation="Horizontal"
+                                                                    Margin="0,2">
+                                                            <TextBox Width="170"
+                                                                     Padding="6,4"
+                                                                     VerticalContentAlignment="Center"
+                                                                     Text="{Binding ExeName, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                                                                     ToolTip="Nombre del ejecutable, p. ej. forzahorizon5.exe" />
+                                                            <Button Margin="4,0,0,0"
+                                                                    Padding="6,2"
+                                                                    FontSize="10"
+                                                                    Content="…"
+                                                                    Click="PickGameRuleExe_Click"
+                                                                    ToolTip="Buscar el archivo .exe" />
+                                                            <TextBlock Margin="10,0"
+                                                                       VerticalAlignment="Center"
+                                                                       Text="→" />
+                                                            <ComboBox Width="200"
+                                                                      HorizontalAlignment="Left"
+                                                                      ItemsSource="{Binding ProfileOptions}"
+                                                                      DisplayMemberPath="DisplayName"
+                                                                      SelectedValuePath="Id"
+                                                                      SelectedValue="{Binding ProfileId, Mode=TwoWay}" />
+                                                            <Button Margin="8,0,0,0"
+                                                                    Padding="8,2"
+                                                                    FontSize="10"
+                                                                    Content="Quitar"
+                                                                    Command="{Binding RemoveCommand}" />
+                                                        </StackPanel>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                            <Button HorizontalAlignment="Left"
+                                                    Margin="0,6,0,0"
+                                                    Padding="10,4"
+                                                    Content="Añadir regla"
+                                                    Command="{Binding AddGameProfileRuleCommand}" />
+                                        </StackPanel>
+                                    </Border>
                                     <views:ProfileEditorView Margin="0,16,0,0"
                                                              Visibility="{Binding DataContext.Profiles.IsEditingDeviceProfile, Converter={StaticResource BoolToVisibility}, RelativeSource={RelativeSource AncestorType=Window}}"
                                                              DataContext="{Binding DataContext.Profiles, RelativeSource={RelativeSource AncestorType=Window}}" />
@@ -2029,7 +2390,7 @@
                                                FontSize="12"
                                                Foreground="{DynamicResource SecondaryTextBrush}"
                                                Visibility="{Binding DataContext.Profiles.IsEditingDeviceProfile, Converter={StaticResource InverseBoolToVisibility}, RelativeSource={RelativeSource AncestorType=Window}}"
-                                               Text="Este mando usa un perfil compartido («Ajuste global» o un perfil creado). Para ver u ocultar su configuración, selecciona «Perfil por mando»; para crear o editar perfiles compartidos, abre la pestaña «Ajuste global» → «Perfil»."
+                                               Text="Este mando usa un perfil compartido («Ajuste global» o un perfil creado). Para ver u ocultar su configuración, selecciona «Perfil por mando»; para crear o editar perfiles compartidos, abre la pestaña «Ajuste global» → «Remapeo»."
                                                TextWrapping="Wrap" />
                                         </StackPanel>
                                     </TabItem>
@@ -2205,15 +2566,6 @@
                                                               DisplayMemberPath="Label"
                                                               SelectedValuePath="Value"
                                                               SelectedValue="{Binding ChargingLedEffectSelection, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                                                    <TextBlock Margin="0,12,0,4"
-                                                               FontSize="12"
-                                                               Text="Efectos por color (mandos sin control de brillo)" />
-                                                    <ComboBox Width="240"
-                                                              HorizontalAlignment="Left"
-                                                              ItemsSource="{Binding TriStateOptions}"
-                                                              DisplayMemberPath="Label"
-                                                              SelectedValuePath="Value"
-                                                              SelectedValue="{Binding LedColorIntensityState, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                                                     <TextBlock Margin="0,8,0,0"
                                                                FontSize="11"
                                                                Foreground="{DynamicResource SecondaryTextBrush}"
@@ -2243,7 +2595,7 @@
                                                               ItemsSource="{Binding PowerOffIdleOptions}"
                                                               DisplayMemberPath="Label"
                                                               SelectedValuePath="Seconds"
-                                                              SelectedValue="{Binding PowerOffIdleSeconds, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                                              SelectedValue="{Binding PowerOffIdleSelection, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                                                     <TextBlock Margin="0,6,0,0"
                                                                FontSize="11"
                                                                Foreground="{DynamicResource SecondaryTextBrush}"
@@ -2367,6 +2719,33 @@
                                                                     Maximum="255"
                                                                     Value="{Binding LedBrightness, Mode=TwoWay}" />
                                                         </StackPanel>
+                                                        <StackPanel Margin="0,8,0,0">
+                                                            <StackPanel.Style>
+                                                                <Style TargetType="StackPanel">
+                                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding LedMode}" Value="virtual">
+                                                                            <Setter Property="Visibility" Value="Visible" />
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </StackPanel.Style>
+                                                            <TextBlock FontSize="12" Text="Color con mando virtual apagado" />
+                                                            <StackPanel Orientation="Horizontal"
+                                                                        Margin="0,4,0,10">
+                                                                <Border Width="34"
+                                                                        Height="20"
+                                                                        Margin="0,0,10,0"
+                                                                        VerticalAlignment="Center"
+                                                                        Background="{Binding LedVirtualOffColorPreview}"
+                                                                        BorderBrush="{DynamicResource BorderBrush}"
+                                                                        BorderThickness="1"
+                                                                        CornerRadius="3" />
+                                                                <Button Padding="10,3"
+                                                                        Content="Elegir color…"
+                                                                        Command="{Binding PickLedVirtualOffColorCommand}" />
+                                                            </StackPanel>
+                                                        </StackPanel>
                                                         <TextBlock Margin="0,8,0,0"
                                                                    FontSize="11"
                                                                    Foreground="{DynamicResource SecondaryTextBrush}"
@@ -2381,7 +2760,7 @@
                                                                     </Style.Triggers>
                                                                 </Style>
                                                             </TextBlock.Style>
-                                                            El LED del mando físico se pondrá verde mientras la salida virtual sea Xbox 360 y azul mientras sea DualShock 4; se apagará al detener la salida.
+                                                            El LED del mando físico se pondrá verde mientras la salida virtual sea Xbox 360 y azul mientras sea DualShock 4; con la salida detenida usará el color elegido arriba (blanco por defecto).
                                                         </TextBlock>
                                                     </StackPanel>
                                                     <TextBlock Margin="0,12,0,0"
@@ -2411,10 +2790,16 @@
                                                     <TextBlock FontSize="16"
                                                                FontWeight="SemiBold"
                                                                Text="Reinicio del dispositivo" />
-                                                    <CheckBox Margin="0,10,0,0"
-                                                              VerticalAlignment="Center"
-                                                              Content="Reiniciar el mando físico al iniciar la salida virtual"
-                                                              IsChecked="{Binding RestartPhysicalDeviceOnVirtualStart, Mode=TwoWay}" />
+                                                    <TextBlock Margin="0,10,0,0"
+                                                               FontSize="12"
+                                                               Text="Reiniciar el mando físico al iniciar la salida virtual" />
+                                                    <ComboBox Width="200"
+                                                              HorizontalAlignment="Left"
+                                                              Margin="0,4,0,0"
+                                                              ItemsSource="{Binding TriStateOptions}"
+                                                              DisplayMemberPath="Label"
+                                                              SelectedValuePath="Value"
+                                                              SelectedValue="{Binding RestartDeviceState, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                                                     <TextBlock Margin="0,6,0,0"
                                                                FontSize="11"
                                                                Foreground="{DynamicResource SecondaryTextBrush}"
@@ -2463,6 +2848,44 @@
                                                                Foreground="{DynamicResource SecondaryTextBrush}"
                                                                Text="«Ajuste global» hereda del preset; «Predeterminado» usa el intervalo de Ajustes de la app. Se aplica en caliente, sin reiniciar la salida."
                                                                TextWrapping="Wrap" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Margin="0,14,0,0"
+                                                    Padding="18"
+                                                    Background="{DynamicResource PanelBrush}"
+                                                    BorderBrush="{DynamicResource BorderBrush}"
+                                                    BorderThickness="1"
+                                                    CornerRadius="8">
+                                                <StackPanel>
+                                                    <TextBlock FontSize="16"
+                                                               FontWeight="SemiBold"
+                                                               Text="LED y efectos" />
+                                                    <StackPanel Orientation="Horizontal"
+                                                                Margin="0,8,0,0"
+                                                                Visibility="{Binding IsLedIntervalOverridden, Converter={StaticResource BoolToVisibility}}">
+                                                        <TextBlock Text="Intervalo de LED: personalizado"
+                                                                   FontSize="11"
+                                                                   VerticalAlignment="Center" />
+                                                        <Button Margin="8,0,0,0"
+                                                                Padding="8,2"
+                                                                FontSize="10"
+                                                                Content="Usar ajuste global"
+                                                                Command="{Binding ResetSettingCommand}"
+                                                                CommandParameter="ledInterval" />
+                                                    </StackPanel>
+                                                    <TextBlock Margin="0,6,0,0"
+                                                               Foreground="{DynamicResource SecondaryTextBrush}"
+                                                               Text="Velocidad a la que se actualizan los efectos de LED del mando (parpadeo y desvanecido de batería baja y de carga). Solo mandos Sony con barra de luz. Se aplica en caliente."
+                                                               TextWrapping="Wrap" />
+                                                    <TextBlock Margin="0,12,0,4"
+                                                               FontSize="12"
+                                                               Text="Intervalo de actualización del LED" />
+                                                    <ComboBox Width="240"
+                                                              HorizontalAlignment="Left"
+                                                              ItemsSource="{Binding LedUpdateIntervalOptions}"
+                                                              DisplayMemberPath="Label"
+                                                              SelectedValuePath="Value"
+                                                              SelectedValue="{Binding LedUpdateIntervalSelection, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                                                 </StackPanel>
                                             </Border>
                                             <Border Margin="0,14,0,0"
@@ -2611,10 +3034,55 @@
                                                           VerticalAlignment="Center"
                                                           Content="Ocultar el mando físico al iniciar la salida virtual"
                                                           IsChecked="{Binding AutoHidePhysicalGamepad, Mode=TwoWay}" />
-                                                <CheckBox Margin="0,8,0,0"
-                                                          VerticalAlignment="Center"
-                                                          Content="Mantener el mando oculto al cerrar GDM"
-                                                          IsChecked="{Binding KeepHiddenOnExit, Mode=TwoWay}" />
+                                            </StackPanel>
+                                        </Border>
+                                        <Border Margin="0,14,0,0"
+                                                Padding="18"
+                                                Background="{DynamicResource PanelBrush}"
+                                                BorderBrush="{DynamicResource BorderBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="8">
+                                            <StackPanel>
+                                                <TextBlock FontSize="16"
+                                                           FontWeight="SemiBold"
+                                                           Text="Automático por fabricante" />
+                                                <TextBlock Margin="0,6,0,0"
+                                                           Foreground="{DynamicResource SecondaryTextBrush}"
+                                                           Text="Cuando el tipo de mando virtual está en «Automático» (en el perfil o en el mando), GDM elige el tipo según el fabricante del mando físico."
+                                                           TextWrapping="Wrap" />
+                                                <StackPanel Margin="0,12,0,0"
+                                                            Orientation="Horizontal">
+                                                    <StackPanel Margin="0,0,18,0">
+                                                        <TextBlock FontSize="12" Text="Sony" />
+                                                        <ComboBox Width="180"
+                                                                  Margin="0,4,0,0"
+                                                                  HorizontalAlignment="Left"
+                                                                  ItemsSource="{Binding AutoVirtualTypeOptions}"
+                                                                  DisplayMemberPath="DisplayName"
+                                                                  SelectedValuePath="Id"
+                                                                  SelectedValue="{Binding AutoVirtualTypeSony, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                                    </StackPanel>
+                                                    <StackPanel Margin="0,0,18,0">
+                                                        <TextBlock FontSize="12" Text="Microsoft" />
+                                                        <ComboBox Width="180"
+                                                                  Margin="0,4,0,0"
+                                                                  HorizontalAlignment="Left"
+                                                                  ItemsSource="{Binding AutoVirtualTypeOptions}"
+                                                                  DisplayMemberPath="DisplayName"
+                                                                  SelectedValuePath="Id"
+                                                                  SelectedValue="{Binding AutoVirtualTypeMicrosoft, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                                    </StackPanel>
+                                                    <StackPanel>
+                                                        <TextBlock FontSize="12" Text="Otros" />
+                                                        <ComboBox Width="180"
+                                                                  Margin="0,4,0,0"
+                                                                  HorizontalAlignment="Left"
+                                                                  ItemsSource="{Binding AutoVirtualTypeOptions}"
+                                                                  DisplayMemberPath="DisplayName"
+                                                                  SelectedValuePath="Id"
+                                                                  SelectedValue="{Binding AutoVirtualTypeOther, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                                    </StackPanel>
+                                                </StackPanel>
                                             </StackPanel>
                                         </Border>
                                         <Border Margin="0,14,0,0"
@@ -2669,7 +3137,7 @@
                                         </Border>
                                                 </StackPanel>
                                             </TabItem>
-                                            <TabItem Header="Perfil">
+                                            <TabItem Header="Remapeo">
                                                 <StackPanel Margin="16,14,16,16">
                                                     <Border Padding="18"
                                                             Background="{DynamicResource PanelBrush}"
@@ -2778,10 +3246,11 @@
                                                                       DisplayMemberPath="Label"
                                                                       SelectedValuePath="Value"
                                                                       SelectedValue="{Binding ChargingLedEffect, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                                                            <CheckBox Margin="0,10,0,0"
-                                                                      VerticalAlignment="Center"
-                                                                      Content="Aplicar los efectos modulando el color en vez del brillo (para mandos sin control de brillo, como DS4 genéricos)"
-                                                                      IsChecked="{Binding LedEffectColorIntensity, Mode=TwoWay}" />
+                                                            <TextBlock Margin="0,6,0,0"
+                                                                       FontSize="11"
+                                                                       Foreground="{DynamicResource SecondaryTextBrush}"
+                                                                       Text="Los efectos no cambian el color: los pulsos y el desvanecido se aplican sobre el color activo del mando. «Efecto al cargar» se activa mientras el mando esté cargando o conectado por cable. Solo disponible en mandos Sony con barra de luz."
+                                                                       TextWrapping="Wrap" />
                                                         </StackPanel>
                                                     </Border>
                                                     <Border Margin="0,14,0,0"
@@ -2909,16 +3378,65 @@
                                                             Maximum="255"
                                                             Value="{Binding LedBrightness, Mode=TwoWay}" />
                                                 </StackPanel>
+                                                <StackPanel Margin="0,4,0,0">
+                                                    <StackPanel.Style>
+                                                        <Style TargetType="StackPanel">
+                                                            <Setter Property="Visibility" Value="Collapsed" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding LedMode}" Value="virtual">
+                                                                    <Setter Property="Visibility" Value="Visible" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </StackPanel.Style>
+                                                    <TextBlock FontSize="12" Text="Color con mando virtual apagado" />
+                                                    <StackPanel Orientation="Horizontal"
+                                                                Margin="0,4,0,10">
+                                                        <Border Width="34"
+                                                                Height="20"
+                                                                Margin="0,0,10,0"
+                                                                VerticalAlignment="Center"
+                                                                Background="{Binding LedVirtualOffColorPreview}"
+                                                                BorderBrush="{DynamicResource BorderBrush}"
+                                                                BorderThickness="1"
+                                                                CornerRadius="3" />
+                                                        <Button Padding="10,3"
+                                                                Content="Elegir color…"
+                                                                Command="{Binding PickLedVirtualOffColorCommand}" />
+                                                    </StackPanel>
+                                                    <TextBlock FontSize="11"
+                                                               Foreground="{DynamicResource SecondaryTextBrush}"
+                                                               Text="Con la salida virtual detenida el LED usa este color (blanco por defecto)."
+                                                               TextWrapping="Wrap" />
+                                                </StackPanel>
                                                 <CheckBox Margin="0,12,0,0"
                                                           Content="Ignorar señales de color externas: mantener el color configurado"
                                                           IsChecked="{Binding IgnoreExternalColorSignals, Mode=TwoWay}" />
-                                                <CheckBox Margin="0,10,0,0"
-                                                          Content="Reiniciar el mando físico al iniciar la salida virtual"
-                                                          IsChecked="{Binding RestartPhysicalDeviceOnVirtualStart, Mode=TwoWay}" />
-                                                <TextBlock Margin="0,4,0,0"
+                                                <TextBlock Margin="0,6,0,0"
                                                            FontSize="11"
                                                            Foreground="{DynamicResource SecondaryTextBrush}"
-                                                           Text="Deshabilita y rehabilita el dispositivo para cerrar identificadores abiertos por juegos que sigan viendo el mando oculto. Solo para casos concretos; el mando se desconecta brevemente."
+                                                           Text="Si juegos u otros programas cambian el color del LED del mando físico, GDM vuelve a aplicar el color configurado cada 2 segundos."
+                                                           TextWrapping="Wrap" />
+                                            </StackPanel>
+                                        </Border>
+                                        <Border Margin="0,14,0,0"
+                                                Padding="18"
+                                                Background="{DynamicResource PanelBrush}"
+                                                BorderBrush="{DynamicResource BorderBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="8">
+                                            <StackPanel>
+                                                <TextBlock FontSize="16"
+                                                           FontWeight="SemiBold"
+                                                           Text="Reinicio del dispositivo" />
+                                                <CheckBox Margin="0,10,0,0"
+                                                          VerticalAlignment="Center"
+                                                          Content="Reiniciar el mando físico al iniciar la salida virtual"
+                                                          IsChecked="{Binding RestartPhysicalDeviceOnVirtualStart, Mode=TwoWay}" />
+                                                <TextBlock Margin="0,6,0,0"
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource SecondaryTextBrush}"
+                                                           Text="Deshabilita y rehabilita el dispositivo en Windows para cerrar identificadores abiertos por juegos u otros programas que sigan viendo el mando físico oculto. Úsalo solo si un juego detecta el mando original además del virtual; el mando se desconecta brevemente."
                                                            TextWrapping="Wrap" />
                                             </StackPanel>
                                         </Border>
@@ -2942,6 +3460,33 @@
                                                           DisplayMemberPath="Label"
                                                           SelectedValuePath="Value"
                                                           SelectedValue="{Binding InputPollIntervalMs, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                            </StackPanel>
+                                        </Border>
+                                        <Border Margin="0,14,0,0"
+                                                Padding="18"
+                                                Background="{DynamicResource PanelBrush}"
+                                                BorderBrush="{DynamicResource BorderBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="8">
+                                            <StackPanel>
+                                                <TextBlock FontSize="16"
+                                                           FontWeight="SemiBold"
+                                                           Text="LED y efectos" />
+                                                <TextBlock Margin="0,6,0,0"
+                                                           FontSize="12"
+                                                           Text="Intervalo de actualización del LED" />
+                                                <ComboBox Width="240"
+                                                          HorizontalAlignment="Left"
+                                                          Margin="0,4,0,0"
+                                                          ItemsSource="{Binding LedUpdateIntervalOptions}"
+                                                          DisplayMemberPath="Label"
+                                                          SelectedValuePath="Value"
+                                                          SelectedValue="{Binding LedUpdateIntervalMs, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                                <TextBlock Margin="0,6,0,0"
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource SecondaryTextBrush}"
+                                                           Text="Velocidad a la que se actualizan los efectos de LED de los mandos (parpadeo y desvanecido de batería baja y de carga). Solo mandos Sony con barra de luz. Los mandos pueden sobreescribir este valor en su pestaña «Otros»."
+                                                           TextWrapping="Wrap" />
                                             </StackPanel>
                                         </Border>
                                         <Border Margin="0,14,0,0"

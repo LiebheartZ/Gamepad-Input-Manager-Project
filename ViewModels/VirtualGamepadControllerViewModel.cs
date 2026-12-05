@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -87,6 +88,9 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
     private readonly Func<VirtualGamepadControllerViewModel, string, bool?, Task> _saveBoolOverride;
     private readonly Func<VirtualGamepadControllerViewModel, string, object?, Task> _saveOverrideValue;
     private readonly Func<VirtualGamepadControllerViewModel, string?, Task> _resetSettingOverrides;
+    private readonly Func<VirtualGamepadControllerViewModel, IReadOnlyList<GameProfileRule>, Task>? _saveGameProfileRules;
+    private readonly Func<IReadOnlyList<ProfileOption>>? _getProfileOptions;
+    private string _gameProfileRulesSignature = string.Empty;
     private readonly Func<ControllerRecord, ControllerSettings> _effectiveSettings;
     private readonly AsyncCommand _toggleVibrationCommand;
     private readonly AsyncCommand _toggleMotionCommand;
@@ -97,6 +101,7 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
     private readonly AsyncCommand _toggleAutoHideCommand;
     private readonly AsyncCommand _powerOffCommand;
     private readonly AsyncCommand _pickLedManualColorCommand;
+    private readonly AsyncCommand _pickLedVirtualOffColorCommand;
     private readonly AsyncCommand _pickBatteryColorCommand;
     private readonly List<LedColorSlot> _ledPlayerColorSlots = [];
     private ControllerRecord _record;
@@ -123,6 +128,9 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
     public bool IsStarting => _isStarting;
     public bool IsTemporary => _isTemporary;
     public bool IsGlobalPresetEditor => false;
+    public bool IsConnected => _connectedDevice is not null;
+    public bool ShowTabConnectionBadge => true;
+    public bool CanDeleteFromTab => !IsTemporary;
     public bool AutoStartOnConnect => Effective.AutoStartVirtualGamepad;
     public bool AutoHideOnConnect => Effective.AutoHidePhysicalGamepad;
     public bool IsVibrationOverridden => _record.SettingOverrides.VibrationEnabled.HasValue;
@@ -143,21 +151,26 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
         _record.SettingOverrides.BatteryNotifyEnabled.HasValue ||
         _record.SettingOverrides.BatterySoundEnabled.HasValue ||
         _record.SettingOverrides.ChargingLedEffect is not null ||
-        _record.SettingOverrides.LedEffectColorIntensity.HasValue;
+        _record.SettingOverrides.LedUpdateIntervalMs.HasValue;
     public bool IsIgnoreExternalOverridden =>
         _record.SettingOverrides.IgnoreExternalColorSignals.HasValue;
+    public bool IsRestartDeviceOverridden =>
+        _record.SettingOverrides.RestartPhysicalDeviceOnVirtualStart.HasValue;
+    public bool IsLedIntervalOverridden => _record.SettingOverrides.LedUpdateIntervalMs.HasValue;
     public bool IsProfileLoadVibrationOverridden =>
         _record.SettingOverrides.ProfileLoadVibrationEnabled.HasValue;
+    public bool IsVirtualTypeOverridden => _record.SettingOverrides.VirtualGamepadType is not null;
     public bool HasSettingOverrides =>
         IsVibrationOverridden || IsAutoStartOverridden || IsAutoHideOverridden ||
         IsLedOverridden || IsPowerOffOverridden || IsInputPollOverridden ||
         IsMotionOverridden || IsMotionIntervalOverridden || IsBatteryOverridden ||
-        IsIgnoreExternalOverridden || IsKeepHiddenOverridden ||
-        IsProfileLoadVibrationOverridden;
+        IsIgnoreExternalOverridden || IsRestartDeviceOverridden ||
+        IsProfileLoadVibrationOverridden || IsVirtualTypeOverridden;
     public bool UsesGlobalDefaults => !HasSettingOverrides;
 
     private const int InheritNumber = -1;
     private const string InheritToken = "__global__";
+    private const string VirtualTypeInheritId = "__inherit__";
 
     public IReadOnlyList<TriStateOption> TriStateOptions { get; } =
     [
@@ -244,10 +257,10 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
         set => SetBoolOverride("ignoreExternal", value);
     }
 
-    public int KeepHiddenState
+    public int RestartDeviceState
     {
-        get => OverrideState(_record.SettingOverrides.KeepHiddenOnExit);
-        set => SetBoolOverride("keepHidden", value);
+        get => OverrideState(_record.SettingOverrides.RestartPhysicalDeviceOnVirtualStart);
+        set => SetBoolOverride("restartDevice", value);
     }
 
     public int ProfileLoadVibrationState
@@ -256,10 +269,32 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
         set => SetBoolOverride("profileVibration", value);
     }
 
-    public bool IsKeepHiddenOverridden => _record.SettingOverrides.KeepHiddenOnExit.HasValue;
-
     private void SetInheritableValue(string key, object? value) =>
         _ = _saveOverrideValue(this, key, value);
+
+    /// <summary>
+    /// Tipo de mando virtual forzado para este mando. «Heredar del perfil»
+    /// deja que mande el tipo del perfil asignado (que puede ser
+    /// «Automático», resuelto por fabricante en el ajuste global).
+    /// </summary>
+    public string VirtualGamepadTypeSelection
+    {
+        get => _record.SettingOverrides.VirtualGamepadType ?? VirtualTypeInheritId;
+        set
+        {
+            string? normalized = value == VirtualTypeInheritId
+                ? null
+                : VirtualGamepadTypes.IsSupported(value) || VirtualGamepadTypes.IsAuto(value)
+                    ? value
+                    : null;
+            if (normalized == _record.SettingOverrides.VirtualGamepadType)
+            {
+                return;
+            }
+
+            SetInheritableValue("virtualType", normalized);
+        }
+    }
 
     public int PowerOffIdleSelection
     {
@@ -363,10 +398,21 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
         }
     }
 
-    public int LedColorIntensityState
+    public int LedUpdateIntervalSelection
     {
-        get => OverrideState(_record.SettingOverrides.LedEffectColorIntensity);
-        set => SetBoolOverride("ledColorIntensity", value);
+        get => _record.SettingOverrides.LedUpdateIntervalMs ?? InheritNumber;
+        set
+        {
+            int? normalized = value == InheritNumber
+                ? null
+                : LedUpdateIntervals.Normalize(value);
+            if (normalized == _record.SettingOverrides.LedUpdateIntervalMs)
+            {
+                return;
+            }
+
+            SetInheritableValue("ledInterval", normalized);
+        }
     }
 
     public bool LedInheritsGlobal
@@ -414,6 +460,11 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
     public ICommand ToggleMotionCommand => _toggleMotionCommand;
     public ICommand CalibrateMotionCommand => _calibrateMotionCommand;
     public ICommand ResetSettingCommand { get; }
+    public ObservableCollection<GameProfileRuleRow> GameProfileRuleRows { get; } = [];
+    public bool CanEditGameProfileRules => _saveGameProfileRules is not null;
+    public IReadOnlyList<ProfileOption> GameProfileProfileOptions =>
+        _getProfileOptions?.Invoke() ?? [];
+    public ICommand AddGameProfileRuleCommand { get; }
     public bool VibrationEnabled => Effective.VibrationEnabled;
 
     public IReadOnlyList<SettingsViewModel.PollIntervalOption> InputPollIntervalOptions { get; } =
@@ -527,6 +578,18 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
         new LedModeOption(ChargingLedEffects.Blink, "Parpadeo (pulsos)"),
         new LedModeOption(ChargingLedEffects.Fade, "Desvanecido")
     ];
+    public IReadOnlyList<SettingsViewModel.PollIntervalOption> LedUpdateIntervalOptions { get; } =
+    [
+        new(-1, "Ajuste global"),
+        new(10, "10 ms - fluidez de consola"),
+        new(20, "20 ms - muy fluido"),
+        new(33, "33 ms - fluido"),
+        new(50, "50 ms - suave"),
+        new(75, "75 ms"),
+        new(90, "90 ms - predeterminado"),
+        new(150, "150 ms - pausado"),
+        new(300, "300 ms - mínimo consumo")
+    ];
     public string BatteryInfoText { get; private set; } =
         "Conecta el mando físico para ver su batería.";
     public ICommand PickBatteryColorCommand => _pickBatteryColorCommand;
@@ -631,6 +694,11 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
         new(3600, "1 hora"),
         new(7200, "2 horas")
     ];
+    public IReadOnlyList<VirtualGamepadTypeOption> VirtualTypeOptions { get; } =
+    [
+        new(VirtualTypeInheritId, "Heredar del perfil"),
+        .. VirtualGamepadTypes.Options
+    ];
     public IReadOnlyList<LedColorSlot> LedPlayerColorSlots => _ledPlayerColorSlots;
     public ICommand PickLedManualColorCommand => _pickLedManualColorCommand;
 
@@ -656,6 +724,9 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
     }
     public string LedManualColorHex => Led.ManualColor ?? "FFFFFF";
     public Brush LedManualColorPreview { get; private set; } = LedColorSlot.BrushFromHex("FFFFFF");
+    public string LedVirtualOffColorHex => Led.VirtualOffColor ?? "FFFFFF";
+    public Brush LedVirtualOffColorPreview { get; private set; } = LedColorSlot.BrushFromHex("FFFFFF");
+    public ICommand PickLedVirtualOffColorCommand => _pickLedVirtualOffColorCommand;
     public bool HasLedSupport { get; private set; }
     public string LedSupportText { get; private set; } =
         "Conecta el mando físico para consultar el soporte de LED.";
@@ -681,7 +752,9 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
         Func<ControllerRecord, ControllerSettings> effectiveSettings,
         Func<VirtualGamepadControllerViewModel, string?, Task> resetSettingOverrides,
         Func<VirtualGamepadControllerViewModel, string, bool?, Task> saveBoolOverride,
-        Func<VirtualGamepadControllerViewModel, string, object?, Task> saveOverrideValue)
+        Func<VirtualGamepadControllerViewModel, string, object?, Task> saveOverrideValue,
+        Func<VirtualGamepadControllerViewModel, IReadOnlyList<GameProfileRule>, Task>? saveGameProfileRules = null,
+        Func<IReadOnlyList<ProfileOption>>? getProfileOptions = null)
     {
         _record = record;
         _start = start;
@@ -702,6 +775,8 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
         _resetSettingOverrides = resetSettingOverrides;
         _saveBoolOverride = saveBoolOverride;
         _saveOverrideValue = saveOverrideValue;
+        _saveGameProfileRules = saveGameProfileRules;
+        _getProfileOptions = getProfileOptions;
         _toggleVibrationCommand = new AsyncCommand(
             _ => _saveVibrationSettings(this, !Effective.VibrationEnabled),
             () => true);
@@ -723,11 +798,21 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
         _pickLedManualColorCommand = new AsyncCommand(
             _ => PickManualColorAsync(),
             () => true);
+        _pickLedVirtualOffColorCommand = new AsyncCommand(
+            _ => PickVirtualOffColorAsync(),
+            () => true);
         _pickBatteryColorCommand = new AsyncCommand(
             _ => PickBatteryColorAsync(),
             () => true);
         ResetSettingCommand = new KeyedCommand(
             key => _resetSettingOverrides(this, key));
+        AddGameProfileRuleCommand = new AsyncCommand(
+            _ =>
+            {
+                AddGameProfileRule();
+                return Task.CompletedTask;
+            },
+            () => CanEditGameProfileRules);
         for (int player = ControllerLedSettings.MinPlayerNumber;
              player <= ControllerLedSettings.MaxPlayerNumber;
              player++)
@@ -765,6 +850,7 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(DisplayName));
         OnPropertyChanged(nameof(ConnectedDevice));
         OnPropertyChanged(nameof(ConnectionStatus));
+        OnPropertyChanged(nameof(IsConnected));
         OnPropertyChanged(nameof(ProfileName));
         OnPropertyChanged(nameof(VirtualGamepadTypeName));
         OnPropertyChanged(nameof(AutoStartOnConnect));
@@ -793,6 +879,7 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
         _toggleAutoHideCommand.NotifyCanExecuteChanged();
         _powerOffCommand.NotifyCanExecuteChanged();
         RefreshLedProperties();
+        RefreshGameProfileRuleRows();
     }
 
     public void SetStarting(bool isStarting)
@@ -834,6 +921,7 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
         NotifyOverrideProperties();
         NotifyBatteryProperties();
         RefreshLedProperties();
+        RefreshGameProfileRuleRows();
     }
 
     public void RefreshEffectiveSettings()
@@ -878,6 +966,7 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(IsMotionIntervalOverridden));
         OnPropertyChanged(nameof(IsBatteryOverridden));
         OnPropertyChanged(nameof(IsIgnoreExternalOverridden));
+        OnPropertyChanged(nameof(IsRestartDeviceOverridden));
         OnPropertyChanged(nameof(HasSettingOverrides));
         OnPropertyChanged(nameof(UsesGlobalDefaults));
         OnPropertyChanged(nameof(VibrationState));
@@ -890,17 +979,21 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(BatteryAlertColorState));
         OnPropertyChanged(nameof(BatteryAlertEffectState));
         OnPropertyChanged(nameof(IgnoreExternalState));
-        OnPropertyChanged(nameof(KeepHiddenState));
-        OnPropertyChanged(nameof(IsKeepHiddenOverridden));
+        OnPropertyChanged(nameof(RestartDeviceState));
+        OnPropertyChanged(nameof(RestartPhysicalDeviceOnVirtualStart));
         OnPropertyChanged(nameof(ProfileLoadVibrationState));
         OnPropertyChanged(nameof(IsProfileLoadVibrationOverridden));
         OnPropertyChanged(nameof(PowerOffIdleSelection));
+        OnPropertyChanged(nameof(VirtualGamepadTypeSelection));
+        OnPropertyChanged(nameof(IsVirtualTypeOverridden));
         OnPropertyChanged(nameof(InputPollIntervalSelection));
         OnPropertyChanged(nameof(MotionPollIntervalSelection));
         OnPropertyChanged(nameof(BatteryAlertLevelSelection));
         OnPropertyChanged(nameof(BatteryAlertEffectSelection));
         OnPropertyChanged(nameof(ChargingLedEffectSelection));
-        OnPropertyChanged(nameof(LedColorIntensityState));
+        OnPropertyChanged(nameof(LedUpdateIntervalSelection));
+        OnPropertyChanged(nameof(IsLedIntervalOverridden));
+        OnPropertyChanged(nameof(IsBatteryOverridden));
         OnPropertyChanged(nameof(LedInheritsGlobal));
         OnPropertyChanged(nameof(BatteryAlertColorInherits));
     }
@@ -1016,6 +1109,17 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
         _ = _saveLedSettings(this, Led with { ManualColor = normalized });
     }
 
+    public void SetLedVirtualOffColor(string hex)
+    {
+        string? normalized = ControllerLedColor.NormalizeHex(hex);
+        if (normalized is null || Led.VirtualOffColor == normalized)
+        {
+            return;
+        }
+
+        _ = _saveLedSettings(this, Led with { VirtualOffColor = normalized });
+    }
+
     public void SetLedPlayerColor(int playerNumber, string hex)
     {
         string? normalized = ControllerLedColor.NormalizeHex(hex);
@@ -1038,6 +1142,17 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
         if (picked is not null)
         {
             SetLedManualColor(picked);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private Task PickVirtualOffColorAsync()
+    {
+        string? picked = PickColor(LedVirtualOffColorHex);
+        if (picked is not null)
+        {
+            SetLedVirtualOffColor(picked);
         }
 
         return Task.CompletedTask;
@@ -1074,6 +1189,7 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
     {
         ControllerLedSettings led = Led;
         LedManualColorPreview = LedColorSlot.BrushFromHex(led.ManualColor ?? "FFFFFF");
+        LedVirtualOffColorPreview = LedColorSlot.BrushFromHex(led.VirtualOffColor ?? "FFFFFF");
         foreach (LedColorSlot slot in _ledPlayerColorSlots)
         {
             slot.SetColor(led.PlayerColors.GetValueOrDefault(
@@ -1110,6 +1226,9 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(LedPlayerNumber));
         OnPropertyChanged(nameof(LedManualColorHex));
         OnPropertyChanged(nameof(LedManualColorPreview));
+        OnPropertyChanged(nameof(LedVirtualOffColorHex));
+        OnPropertyChanged(nameof(LedVirtualOffColorPreview));
+        OnPropertyChanged(nameof(PickLedVirtualOffColorCommand));
         OnPropertyChanged(nameof(HasLedSupport));
         OnPropertyChanged(nameof(LedSupportText));
     }
@@ -1132,5 +1251,156 @@ public sealed class VirtualGamepadControllerViewModel : INotifyPropertyChanged
         public event EventHandler? CanExecuteChanged;
         public bool CanExecute(object? parameter) => true;
         public async void Execute(object? parameter) => await execute(parameter as string);
+    }
+
+    // «Perfiles por juego»: reglas exe→perfil propias de este mando. Tienen
+    // prioridad sobre la lista de ejecutables del propio perfil.
+    private void RefreshGameProfileRuleRows()
+    {
+        var rules = _record.GameProfiles ?? [];
+        string signature = string.Join(
+            ";",
+            rules.Select(rule => $"{rule.ExeName}|{rule.ProfileId:D}"));
+        if (signature == _gameProfileRulesSignature)
+        {
+            return;
+        }
+
+        _gameProfileRulesSignature = signature;
+        GameProfileRuleRows.Clear();
+        foreach (GameProfileRule rule in rules)
+        {
+            GameProfileRuleRow? row = null;
+            row = new GameProfileRuleRow(
+                rule.ExeName,
+                rule.ProfileId.ToString("D"),
+                GameProfileProfileOptions,
+                OnGameProfileRulesChanged,
+                () =>
+                {
+                    if (row is not null)
+                    {
+                        GameProfileRuleRows.Remove(row);
+                    }
+
+                    OnGameProfileRulesChanged();
+                });
+            GameProfileRuleRows.Add(row);
+        }
+
+        OnPropertyChanged(nameof(GameProfileRuleRows));
+    }
+
+    private void AddGameProfileRule()
+    {
+        GameProfileRuleRow? row = null;
+        row = new GameProfileRuleRow(
+            string.Empty,
+            string.Empty,
+            GameProfileProfileOptions,
+            OnGameProfileRulesChanged,
+            () =>
+            {
+                if (row is not null)
+                {
+                    GameProfileRuleRows.Remove(row);
+                }
+
+                OnGameProfileRulesChanged();
+            });
+        GameProfileRuleRows.Add(row);
+        OnGameProfileRulesChanged();
+    }
+
+    private void OnGameProfileRulesChanged()
+    {
+        if (_saveGameProfileRules is null)
+        {
+            return;
+        }
+
+        var rules = new List<GameProfileRule>();
+        foreach (GameProfileRuleRow row in GameProfileRuleRows)
+        {
+            if (Guid.TryParse(row.ProfileId, out Guid profileId) &&
+                profileId != Guid.Empty)
+            {
+                rules.Add(new GameProfileRule
+                {
+                    ExeName = row.ExeName,
+                    ProfileId = profileId
+                });
+            }
+        }
+
+        _ = _saveGameProfileRules(this, rules);
+    }
+}
+
+/// <summary>Fila editable de una regla «programa → perfil» del mando.</summary>
+public sealed class GameProfileRuleRow : INotifyPropertyChanged
+{
+    private string _exeName;
+    private string _profileId;
+    private readonly Action _changed;
+    private readonly Action _removed;
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public GameProfileRuleRow(
+        string exeName,
+        string profileId,
+        IReadOnlyList<ProfileOption> profileOptions,
+        Action changed,
+        Action removed)
+    {
+        _exeName = exeName;
+        _profileId = profileId;
+        ProfileOptions = profileOptions;
+        _changed = changed;
+        _removed = removed;
+        RemoveCommand = new RowCommand(_removed);
+    }
+
+    public string ExeName
+    {
+        get => _exeName;
+        set
+        {
+            if (_exeName == value)
+            {
+                return;
+            }
+
+            _exeName = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ExeName)));
+            _changed();
+        }
+    }
+
+    public string ProfileId
+    {
+        get => _profileId;
+        set
+        {
+            if (_profileId == value)
+            {
+                return;
+            }
+
+            _profileId = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ProfileId)));
+            _changed();
+        }
+    }
+
+    public IReadOnlyList<ProfileOption> ProfileOptions { get; }
+    public ICommand RemoveCommand { get; }
+
+    private sealed class RowCommand(Action execute) : ICommand
+    {
+        public event EventHandler? CanExecuteChanged;
+        public bool CanExecute(object? parameter) => true;
+        public void Execute(object? parameter) => execute();
     }
 }

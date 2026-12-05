@@ -99,12 +99,29 @@ public sealed class GamepadComboEvaluator
 
         foreach (string buttonId in combo.Buttons)
         {
-            string? inputName = GamepadControlCatalog.Buttons
-                .FirstOrDefault(button => button.Id == buttonId)
-                ?.InputName;
-            if (inputName is null ||
-                !snapshot.Buttons.Any(button =>
-                    button.Name == inputName && button.IsPressed))
+            bool pressed;
+            if (GamepadControlCatalog.TryParseDirectionalAxisSource(
+                    buttonId, out string axisId, out int sign))
+            {
+                string? axisInputName = GamepadControlCatalog.Axes
+                    .FirstOrDefault(axis => axis.Id == axisId)?.InputName;
+                double axisValue = axisInputName is null
+                    ? 0d
+                    : snapshot.Axes.FirstOrDefault(axis => axis.Name == axisInputName)?.Value ?? 0d;
+                pressed = sign > 0
+                    ? axisValue > GamepadControlCatalog.DirectionalAxisThreshold
+                    : axisValue < -GamepadControlCatalog.DirectionalAxisThreshold;
+            }
+            else
+            {
+                string? inputName = GamepadControlCatalog.Buttons
+                    .FirstOrDefault(button => button.Id == buttonId)
+                    ?.InputName;
+                pressed = inputName is not null &&
+                    snapshot.Buttons.Any(button =>
+                        button.Name == inputName && button.IsPressed);
+            }
+            if (!pressed)
             {
                 return false;
             }

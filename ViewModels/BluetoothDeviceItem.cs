@@ -22,6 +22,7 @@ public sealed class BluetoothDeviceItem : INotifyPropertyChanged
     public bool LooksLikeGamepad { get; }
     public ICommand? PairCommand { get; set; }
     public ICommand? UnpairCommand { get; set; }
+    public ICommand? ConnectCommand { get; set; }
 
     /// <summary>Se invoca cuando el usuario cambia la casilla de exclusión.</summary>
     public Action<BluetoothDeviceItem>? AutoConnectBlockedChanged { get; set; }
@@ -120,7 +121,7 @@ public sealed class BluetoothDeviceItem : INotifyPropertyChanged
     public string ActionLabel =>
         IsBusy ? "Procesando…" : IsPaired ? "Desemparejar" : "Emparejar";
 
-    public BluetoothDeviceItem(BluetoothDeviceInfo info, ICommand? pairCommand, ICommand? unpairCommand)
+    public BluetoothDeviceItem(BluetoothDeviceInfo info, ICommand? pairCommand, ICommand? unpairCommand, ICommand? connectCommand = null)
     {
         Id = info.Id;
         Name = info.Name;
@@ -137,6 +138,7 @@ public sealed class BluetoothDeviceItem : INotifyPropertyChanged
         _isPresent = info.IsPresent;
         PairCommand = pairCommand;
         UnpairCommand = unpairCommand;
+        ConnectCommand = connectCommand;
     }
 
     public void Update(BluetoothDeviceInfo info)

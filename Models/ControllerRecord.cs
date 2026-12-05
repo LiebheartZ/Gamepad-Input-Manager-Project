@@ -1,3 +1,5 @@
+using System.IO;
+
 namespace GDM.Models;
 
 public sealed record ControllerRecord
@@ -15,8 +17,75 @@ public sealed record ControllerRecord
     public Dictionary<string, double> DeadZoneOverrides { get; init; } = [];
     public ControllerSettings Settings { get; init; } = new();
     public DeviceSettingOverrides SettingOverrides { get; init; } = new();
+    /// <summary>
+    /// Reglas propias de este mando «programa → perfil»: tienen prioridad
+    /// sobre las reglas del ajuste global.
+    /// </summary>
+    public List<GameProfileRule> GameProfiles { get; init; } = [];
     public DateTimeOffset CreatedAtUtc { get; init; }
     public DateTimeOffset UpdatedAtUtc { get; init; }
+}
+
+/// <summary>Regla por mando: usar <see cref="ProfileId"/> mientras el
+/// ejecutable <see cref="ExeName"/> esté en primer plano.</summary>
+public sealed record GameProfileRule
+{
+    public string ExeName { get; init; } = string.Empty;
+    public Guid ProfileId { get; init; }
+}
+
+public static class GameProfileRules
+{
+    /// <summary>Normaliza el nombre de ejecutable para comparar: solo el
+    /// nombre de archivo (sin ruta), en minúsculas y con ".exe" final.</summary>
+    public static string NormalizeExeName(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return string.Empty;
+        }
+
+        string name = Path.GetFileName(value.Trim().Trim('"'));
+        if (name.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        return name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+            ? name.ToLowerInvariant()
+            : (name + ".exe").ToLowerInvariant();
+    }
+
+    public static bool MatchesExe(string ruleExeName, string? foregroundExeName)
+    {
+        string normalizedRule = NormalizeExeName(ruleExeName);
+        string normalizedForeground = NormalizeExeName(foregroundExeName);
+        return normalizedRule.Length > 0 &&
+               normalizedRule == normalizedForeground;
+    }
+
+    public static List<GameProfileRule> Normalize(IEnumerable<GameProfileRule>? rules)
+    {
+        if (rules is null)
+        {
+            return [];
+        }
+
+        var result = new List<GameProfileRule>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (GameProfileRule rule in rules)
+        {
+            string exe = NormalizeExeName(rule.ExeName);
+            if (exe.Length == 0 || rule.ProfileId == Guid.Empty || !seen.Add(exe))
+            {
+                continue;
+            }
+
+            result.Add(new GameProfileRule { ExeName = exe, ProfileId = rule.ProfileId });
+        }
+
+        return result;
+    }
 }
 
 public sealed record DeviceSettingOverrides
@@ -24,7 +93,6 @@ public sealed record DeviceSettingOverrides
     public bool? VibrationEnabled { get; init; }
     public bool? AutoStartVirtualGamepad { get; init; }
     public bool? AutoHidePhysicalGamepad { get; init; }
-    public bool? KeepHiddenOnExit { get; init; }
     public ControllerLedSettings? Led { get; init; }
     public int? PowerOffIdleSeconds { get; init; }
     public int? InputPollIntervalMs { get; init; }
@@ -39,7 +107,7 @@ public sealed record DeviceSettingOverrides
     public bool? BatteryNotifyEnabled { get; init; }
     public bool? BatterySoundEnabled { get; init; }
     public string? ChargingLedEffect { get; init; }
-    public bool? LedEffectColorIntensity { get; init; }
+    public int? LedUpdateIntervalMs { get; init; }
     public bool? IgnoreExternalColorSignals { get; init; }
     public string? VirtualGamepadType { get; init; }
     public bool? RestartPhysicalDeviceOnVirtualStart { get; init; }
@@ -60,7 +128,6 @@ public sealed record ControllerSettings
     public bool VibrationEnabled { get; init; } = true;
     public bool AutoStartVirtualGamepad { get; init; }
     public bool AutoHidePhysicalGamepad { get; init; }
-    public bool KeepHiddenOnExit { get; init; }
     public ControllerLedSettings Led { get; init; } = ControllerLedSettings.Default;
     public int PowerOffIdleSeconds { get; init; }
     public int InputPollIntervalMs { get; init; }
@@ -82,10 +149,15 @@ public sealed record ControllerSettings
     public bool BatteryNotifyEnabled { get; init; } = true;
     public bool BatterySoundEnabled { get; init; }
     public string ChargingLedEffect { get; init; } = ChargingLedEffects.None;
-    public bool LedEffectColorIntensity { get; init; }
+    public int LedUpdateIntervalMs { get; init; } = LedUpdateIntervals.DefaultMs;
     public bool IgnoreExternalColorSignals { get; init; }
     public bool RestartPhysicalDeviceOnVirtualStart { get; init; }
     public bool ProfileLoadVibrationEnabled { get; init; }
+    // Tipo de mando virtual que resuelve «Automático» según el fabricante
+    // del mando físico. Solo se editan en el ajuste global.
+    public string AutoVirtualTypeSony { get; init; } = VirtualGamepadTypes.DualShock4;
+    public string AutoVirtualTypeMicrosoft { get; init; } = VirtualGamepadTypes.Xbox360;
+    public string AutoVirtualTypeOther { get; init; } = VirtualGamepadTypes.Xbox360;
 }
 
 public static class BatteryAlertLevels
@@ -120,6 +192,20 @@ public static class ChargingLedEffects
         Fade => Fade,
         _ => None
     };
+}
+
+/// <summary>
+/// Intervalo de actualización de los efectos de LED (parpadeo/desvanecido
+/// de batería y carga). 10 ms es el ritmo que usan las consolas/herramientas
+/// de referencia para transiciones suaves del lightbar.
+/// </summary>
+public static class LedUpdateIntervals
+{
+    public const int DefaultMs = 90;
+    public const int MinMs = 10;
+    public const int MaxMs = 500;
+
+    public static int Normalize(int value) => Math.Clamp(value, MinMs, MaxMs);
 }
 
 public static class ControllerPowerOff
@@ -193,6 +279,8 @@ public sealed record ControllerLedSettings
 
     public string Mode { get; init; } = ControllerLedModes.Off;
     public string? ManualColor { get; init; }
+    /// <summary>Color del LED cuando el modo es «Según mando virtual» y la salida está detenida.</summary>
+    public string? VirtualOffColor { get; init; }
     public int Brightness { get; init; } = 200;
     public int PlayerNumber { get; init; } = 1;
     public Dictionary<int, string> PlayerColors { get; init; } = [];
@@ -229,6 +317,7 @@ public sealed record ControllerLedSettings
         {
             Mode = mode,
             ManualColor = manualColor,
+            VirtualOffColor = ControllerLedColor.NormalizeHex(settings.VirtualOffColor),
             Brightness = Math.Clamp(settings.Brightness, MinBrightness, MaxBrightness),
             PlayerNumber = Math.Clamp(settings.PlayerNumber, MinPlayerNumber, MaxPlayerNumber),
             PlayerColors = playerColors

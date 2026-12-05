@@ -64,9 +64,9 @@ public partial class MainWindow : Window
         ConnectedGamepad? startupVirtualGamepad = null,
         IHidHideService? hidHideService = null,
         bool startMinimized = false,
-        Func<string>? defaultVirtualGamepadType = null,
         Func<Guid?>? defaultProfileId = null,
-        IGlobalPresetRepository? globalPresetRepository = null)
+        IGlobalPresetRepository? globalPresetRepository = null,
+        GDM.Services.GameInputExtraButtonService? gameInputService = null)
     {
         InitializeComponent();
         if (startMinimized)
@@ -83,17 +83,27 @@ public partial class MainWindow : Window
         _trayMenu.Opening += (_, args) =>
         {
             args.Cancel = false;
-            RebuildTrayMenu();
         };
+        _trayMenu.Renderer = new TrayMenuRenderer();
         _trayIconImage = LoadTrayIconImage();
         _trayIcon = new System.Windows.Forms.NotifyIcon
         {
             Icon = _trayIconImage,
             Text = "GDM — Gamepad Device Manager",
-            ContextMenuStrip = _trayMenu,
             Visible = true
         };
-        _trayIcon.DoubleClick += (_, _) => ShowFromTray();
+        _trayIcon.MouseUp += (_, args) =>
+        {
+            if (args.Button == System.Windows.Forms.MouseButtons.Left)
+            {
+                ShowFromTray();
+            }
+            else if (args.Button == System.Windows.Forms.MouseButtons.Right)
+            {
+                RebuildTrayMenu();
+                _trayMenu.Show(System.Windows.Forms.Cursor.Position);
+            }
+        };
         _trayIcon.BalloonTipClicked += (_, _) => ActivateFromExternalRequest();
 
         _viewModel = new MainWindowViewModel(
@@ -111,9 +121,9 @@ public partial class MainWindow : Window
             virtualGamepadService: virtualGamepadService,
             hidHideService: hidHideService,
             requestElevatedVirtualGamepad: LaunchElevatedVirtualGamepad,
-            defaultVirtualGamepadType: defaultVirtualGamepadType,
             defaultProfileId: defaultProfileId,
             globalPresetRepository: globalPresetRepository,
+            gameInputService: gameInputService,
             confirmDeleteProfile: profile => AppDialog.Confirm(
                 "Eliminar perfil",
                 $"Se eliminará el perfil «{profile.DisplayName}». Esta acción no se puede deshacer.\n\n¿Deseas continuar?",
@@ -147,9 +157,6 @@ public partial class MainWindow : Window
 
     public Task RestoreHidHideBeforeCloseAsync() =>
         _viewModel.RestoreHidHideBeforeCloseAsync();
-
-    public Task NotifySettingsAppliedAsync(AppSettings previous, AppSettings current) =>
-        _viewModel.HandleSettingsAppliedAsync(previous, current);
 
     public void HideToTray() => Hide();
 
@@ -442,8 +449,26 @@ public partial class MainWindow : Window
                 _trayMenu.Items.Add(BuildDeviceMenuItem(device, output));
             }
         }
+        else
+        {
+            _trayMenu.Items.Add(TrayDisabledItem("No hay mandos conectados"));
+        }
 
         _trayMenu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+
+        var autoPairItem = new System.Windows.Forms.ToolStripMenuItem(
+            "Auto-emparejar mandos")
+        {
+            Checked = _viewModel.Bluetooth.AutoConnectEnabled
+        };
+        autoPairItem.Click += (_, _) =>
+        {
+            _viewModel.Bluetooth.AutoConnectEnabled =
+                !_viewModel.Bluetooth.AutoConnectEnabled;
+            autoPairItem.Checked = _viewModel.Bluetooth.AutoConnectEnabled;
+        };
+        _trayMenu.Items.Add(autoPairItem);
+
         _trayMenu.Items.Add(TrayMenuItem("Reiniciar GDM", RestartGdm));
         _trayMenu.Items.Add(TrayMenuItem("Cerrar GDM", RequestExit));
     }
@@ -515,6 +540,25 @@ public partial class MainWindow : Window
         item.DropDownItems.Add(powerOffItem);
 
         return item;
+    }
+
+    private void PickGameRuleExe_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button { DataContext: GameProfileRuleRow row })
+        {
+            return;
+        }
+
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Elegir el programa que activa este perfil",
+            Filter = "Programas (*.exe)|*.exe|Todos los archivos (*.*)|*.*",
+            CheckFileExists = true
+        };
+        if (dialog.ShowDialog(this) == true && dialog.FileName.Length > 0)
+        {
+            row.ExeName = Path.GetFileName(dialog.FileName);
+        }
     }
 
     private VirtualGamepadControllerViewModel? FindVirtualOutput(string deviceKey) =>

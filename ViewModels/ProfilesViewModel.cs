@@ -26,7 +26,6 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
     private readonly Func<ConnectedGamepad, Task<bool>>? _showPhysicalDevice;
     private readonly Func<ConnectedGamepad, bool>? _isPhysicalDevicePresent;
     private readonly Func<ConnectedGamepad, bool>? _isDeviceHiddenByGdm;
-    private readonly Func<string>? _defaultVirtualGamepadType;
     private readonly Func<int>? _defaultInputPollIntervalMs;
     private readonly Dictionary<string, long> _lastVirtualPollReadMs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _lastLedIdleRefreshMs = new(StringComparer.Ordinal);
@@ -39,7 +38,31 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
     /// <summary>Se dispara cuando cambia el color LED aplicado a un mando.</summary>
     public event Action<string, byte, byte, byte>? LedColorChanged;
     private long _lastRumbleForwardLogMs;
+    // Los reportes de vibración del mando virtual no llevan duración: el
+    // host solo envía el valor y luego un paquete de parada (0,0). El hold
+    // debe sobrevivir los silencios entre ambos; solo se abandona si dejan
+    // de llegar reportes durante RumbleHoldSilenceMs (p. ej. se perdió la
+    // parada) para no vibrar indefinidamente.
+    private const long RumbleHoldSilenceMs = 4000;
+    // Una parada (0,0) debe confirmarse con este silencio antes de cortar la
+    // vibración: los mandos virtuales también emiten reportes de salida sin
+    // vibración (efectos, audio) cuyos bytes de motor van a cero, y cortar al
+    // instante producía pulsos en vez de vibración continua.
+    private const long RumbleStopConfirmMs = 200;
+    private const long RumbleForwardMinIntervalMs = 120;
+    private static readonly AdaptiveTriggerChannel AdaptiveTriggerOff =
+        new(0x05, new byte[10]);
     private readonly Dictionary<string, RumbleHoldState> _rumbleHoldStates = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, XboxHapticState> _xboxHapticStates = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _adaptiveTriggerPaths = new(StringComparer.Ordinal);
+    private readonly GameInputExtraButtonService? _gameInputService;
+    private readonly Func<bool>? _forwardTriggerEffects;
+    private readonly Dictionary<string, long> _rumbleZeroPendingMs = new(StringComparer.Ordinal);
+    // Marca del último envío SDL de vibración por dispositivo: el reenvío se
+    // limita a ~8/seg. Sin este tope, cada paquete de salida del virtual (hasta
+    // ~20/seg) más el pulso del timer de hold (~8/seg) saturaban el canal
+    // Bluetooth del mando físico y la vibración llegaba entrecortada.
+    private readonly Dictionary<string, long> _rumbleForwardSendMs = new(StringComparer.Ordinal);
     private System.Windows.Threading.DispatcherTimer? _rumbleHoldTimer;
     private readonly Dictionary<string, long> _virtualDeviceMissingSinceMs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _physicalPresenceCheckMs = new(StringComparer.Ordinal);
@@ -55,12 +78,29 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
     private readonly Dictionary<string, GamepadBatteryLevel> _lastBatteryLevels = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _lastBatteryReadMs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _batteryAlertNotifyMs = new(StringComparer.Ordinal);
+    // Gracia antes de notificar batería baja: las lecturas transitorias de
+    // SDL justo tras conectar (típico del DS4 por Bluetooth) no deben alertar.
+    private const long BatteryAlertGraceMs = 15000;
+    private readonly Dictionary<string, long> _batteryAlertSinceMs = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _batteryAlertNotified = new(StringComparer.Ordinal);
     private System.Windows.Threading.DispatcherTimer? _batteryEffectTimer;
     private System.Windows.Threading.DispatcherTimer? _ledGuardTimer;
     private readonly System.Windows.Threading.DispatcherTimer _ledRefreshTimer;
     private const long BatteryReadIntervalMs = 1000;
     private const long BatteryNotifyRepeatMs = 60000;
     private sealed record RumbleHoldState(int Low, int High, long LastEventMs);
+
+    // Estado combinado de los 4 motores para mandos Xbox reenviados por
+    // GameInput.SetRumbleState: el API fija los cuatro a la vez, así que el
+    // rumble del cuerpo y los impulse de gatillo comparten una sola llamada.
+    private sealed class XboxHapticState
+    {
+        public string? DevicePath;
+        public float Low;
+        public float High;
+        public float LeftTrigger;
+        public float RightTrigger;
+    }
     private readonly Dictionary<Guid, string> _powerOffSupportCheckedKeys = new();
     private readonly Dictionary<Guid, IdlePowerOffState> _idlePowerOffStates = new();
     private readonly AsyncCommand _createCommand;
@@ -73,6 +113,10 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
     private readonly GamepadComboEvaluator _saveComboEvaluator = new();
     private readonly Dictionary<string, long> _saveComboLastReadMs = new(StringComparer.Ordinal);
     private const long SaveComboPollIntervalMs = 50;
+    private const long SaveComboDiagIntervalMs = 30000;
+    private long _lastSaveComboDiagMs;
+    private readonly Dictionary<string, long> _lastVirtualLoopDiagMs = new(StringComparer.Ordinal);
+    private const long VirtualLoopDiagIntervalMs = 30000;
     private static readonly Guid SaveNewControllerComboId =
         new("6b1d4f2e-8c3a-4e5b-9d7f-2a1c8e4b6d3f");
     private ControllerListItem[] _connectedControllerItems = [];
@@ -82,10 +126,34 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
     private readonly HashSet<Guid> _autoHideSuppressedControllers = [];
     private readonly List<Task> _startupAutoStartTasks = [];
     private readonly HashSet<string> _autoHiddenDeviceKeys = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _lastAutoHideRestoreAttemptMs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DevicePresenceState> _autoHiddenPresenceStates = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DevicePresenceState> _hiddenInputUnavailableStates = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, string> _lastRebindDiagnostics = [];
     private readonly Dictionary<string, int> _lastComboProfileLog = new(StringComparer.Ordinal);
+    // Perfiles activados por reglas de juego (exe en primer plano) y por combos.
+    // deviceKey → ProfileId. El de combo tiene prioridad sobre el de juego.
+    private readonly Dictionary<string, Guid> _gameProfileOverrides = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Guid> _comboProfileOverrides = new(StringComparer.Ordinal);
+    private string? _foregroundExeName;
+    private string _foregroundExeDetail = "(ninguno)";
+    private long _lastForegroundExeReadMs;
+    private const int ForegroundExePollIntervalMs = 1000;
+    // Sincronización del tipo de mando virtual en marcha con el perfil
+    // efectivo: deviceKey → (tipo deseado, último intento en ms).
+    private readonly Dictionary<string, (string Type, long AttemptMs)> _typeSyncAttempts =
+        new(StringComparer.Ordinal);
+    private const long TypeSyncRetryIntervalMs = 15000;
+    // Último reinicio disparado por la sincronización de tipo, sin importar el
+    // tipo objetivo: evita bucles de reinicio si el exe en primer plano alterna
+    // rápido entre juegos con perfiles de tipo distinto.
+    private readonly Dictionary<string, long> _typeSyncRestartMs =
+        new(StringComparer.Ordinal);
+    private const long TypeSyncMinRestartIntervalMs = 3000;
+    // Tipos fijados manualmente por un combo «cambiar tipo»: la
+    // sincronización automática por perfil efectivo no debe revertirlos.
+    private readonly Dictionary<string, string> _comboVirtualTypeOverrides =
+        new(StringComparer.Ordinal);
     private ControllerProfile? _selectedProfile;
     private ControllerProfile? _selectedProfileTab;
     private readonly HashSet<Guid> _legacyBuiltinProfileIds = [];
@@ -97,11 +165,28 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
     private string _draftDescription = string.Empty;
     private bool _draftDirty;
     private string _draftVirtualGamepadType = VirtualGamepadTypes.Default;
+    private string _draftProfileVirtualGamepadType = VirtualGamepadTypes.Default;
     private readonly Dictionary<string, ControllerProfileMapping> _typeMappingDrafts =
         new(StringComparer.Ordinal);
+    /// <summary>
+    /// Tipo concreto cuyos ajustes de ejes/gatillos (zona muerta, velocidad
+    /// de ratón, mapeo e inversión de ejes) se comparten por todos los tipos
+    /// de remapeo. Solo tiene valor cuando el tipo del perfil es
+    /// «Automático»; con tipo concreto cada variante conserva lo suyo.
+    /// </summary>
+    private string? _sharedAxisSettingsType;
     private bool _isLoadingProfileDraft;
+    private sealed record ControlCaps(
+        IReadOnlySet<string> ButtonNames,
+        IReadOnlySet<string> AxisNames);
+    private readonly Dictionary<string, ControlCaps> _knownControlCaps = new(StringComparer.Ordinal);
+    private ControlCaps? _activeControlCaps;
+    private string _activeCapsSignature = string.Empty;
+    private bool _capsRefreshInFlight;
+    private long _lastCapsRefreshMs;
     private double _leftStickDeadZone;
     private double _rightStickDeadZone;
+    private double _mouseMoveSensitivity = 3d;
     private string _statusMessage = "Los perfiles aún no se han cargado.";
     private bool _isBusy;
     private bool _isInitialized;
@@ -194,11 +279,125 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         }
     }
 
+    /// <summary>
+    /// Reglas «programa → perfil» del ajuste global: se aplican a todos los
+    /// mandos cuando el mando no tiene una regla propia para ese programa.
+    /// Solo se editan en el perfil «Ajuste global».
+    /// </summary>
+    public ObservableCollection<GameProfileRuleRow> GameProfileRuleDraft { get; } = [];
+
+    /// <summary>Perfiles elegibles como destino de una regla (sin el ajuste
+    /// global, que no puede ser destino de sus propias reglas).</summary>
+    public IReadOnlyList<ProfileOption> GameProfileRuleOptions =>
+        GetProfileOptions()
+            .Where(option =>
+                !Guid.TryParse(option.Id, out Guid id) ||
+                FindProfileById(id) is { } target &&
+                !ControllerProfile.IsGlobalPreset(target))
+            .ToArray();
+
+    /// <summary>Añade una fila vacía de regla al borrador del ajuste global.</summary>
+    public void AddGameProfileRuleDraft()
+    {
+        GameProfileRuleRow? row = null;
+        row = new GameProfileRuleRow(
+            string.Empty,
+            string.Empty,
+            GameProfileRuleOptions,
+            OnGameProfileRuleDraftChanged,
+            () =>
+            {
+                if (row is not null)
+                {
+                    GameProfileRuleDraft.Remove(row);
+                }
+
+                OnGameProfileRuleDraftChanged();
+            });
+        GameProfileRuleDraft.Add(row);
+        OnGameProfileRuleDraftChanged();
+    }
+
+    private void OnGameProfileRuleDraftChanged()
+    {
+        if (!_isLoadingProfileDraft)
+        {
+            MarkDraftDirty();
+        }
+    }
+
+    private void LoadGameProfileRuleDraft(ControllerProfile? profile)
+    {
+        GameProfileRuleDraft.Clear();
+        foreach (GameProfileRule rule in profile?.GameProfiles ?? [])
+        {
+            GameProfileRuleRow? row = null;
+            row = new GameProfileRuleRow(
+                rule.ExeName,
+                rule.ProfileId.ToString("D"),
+                GameProfileRuleOptions,
+                OnGameProfileRuleDraftChanged,
+                () =>
+                {
+                    if (row is not null)
+                    {
+                        GameProfileRuleDraft.Remove(row);
+                    }
+
+                    OnGameProfileRuleDraftChanged();
+                });
+            GameProfileRuleDraft.Add(row);
+        }
+    }
+
+    private List<GameProfileRule> ReadGameProfileRuleDraft()
+    {
+        var rules = new List<GameProfileRule>();
+        foreach (GameProfileRuleRow row in GameProfileRuleDraft)
+        {
+            if (Guid.TryParse(row.ProfileId, out Guid profileId) &&
+                profileId != Guid.Empty &&
+                FindProfileById(profileId) is not null)
+            {
+                rules.Add(new GameProfileRule
+                {
+                    ExeName = row.ExeName,
+                    ProfileId = profileId
+                });
+            }
+        }
+
+        return rules;
+    }
+
+    /// <summary>
+    /// Opciones del selector «Tipo de remapeo»: solo tipos concretos; el
+    /// remapeo nunca se edita para «Automático» porque cada tipo resuelto
+    /// tiene su propia tabla de mapeos.
+    /// </summary>
+    public IReadOnlyList<VirtualGamepadTypeOption> RemapTypeOptions { get; } =
+        VirtualGamepadTypes.ConcreteOptions;
+
+    /// <summary>
+    /// El selector «Tipo de remapeo» solo tiene sentido cuando el tipo de
+    /// mando virtual del perfil es «Automático»: hay que elegir para qué
+    /// tipo concreto se editan los mapeos. Con un tipo concreto (o en el
+    /// editor de «Perfil por mando», donde el tipo efectivo ya es fijo) el
+    /// remapeo se edita directamente para ese tipo.
+    /// </summary>
+    public bool ShowRemapTypeSelector =>
+        !IsEditingDeviceProfile && VirtualGamepadTypes.IsAuto(DraftProfileVirtualGamepadType);
+
     public string DraftVirtualGamepadType
     {
         get => _draftVirtualGamepadType;
         set
         {
+            if (VirtualGamepadTypes.IsAuto(value))
+            {
+                value = ResolveEditorVirtualGamepadType(value);
+            }
+
             if (EqualityComparer<string>.Default.Equals(_draftVirtualGamepadType, value))
             {
                 return;
@@ -218,6 +417,63 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             }
 
             OnPropertyChanged(nameof(DraftVirtualGamepadTypeName));
+        }
+    }
+
+    /// <summary>
+    /// Tipo de mando virtual que edita el selector del perfil (salida del
+    /// perfil). Independiente de <see cref="DraftVirtualGamepadType"/>, que
+    /// solo elige qué remapeo por tipo se está editando.
+    /// </summary>
+    public string DraftProfileVirtualGamepadType
+    {
+        get => _draftProfileVirtualGamepadType;
+        set
+        {
+            if (EqualityComparer<string>.Default.Equals(_draftProfileVirtualGamepadType, value))
+            {
+                return;
+            }
+
+            _draftProfileVirtualGamepadType = value;
+            PropertyChanged?.Invoke(
+                this,
+                new PropertyChangedEventArgs(nameof(DraftProfileVirtualGamepadType)));
+            OnPropertyChanged(nameof(ShowRemapTypeSelector));
+            if (!_isLoadingProfileDraft)
+            {
+                _sharedAxisSettingsType = VirtualGamepadTypes.IsAuto(value)
+                    ? ResolveDraftRemapType()
+                    : null;
+                SyncDraftRemapType();
+                LoadControlMappingRows(GetMappingDraft(SelectedProfile, DraftVirtualGamepadType));
+                MarkDraftDirty();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Mantiene <see cref="DraftVirtualGamepadType"/> apuntando al tipo
+    /// concreto cuyos mapeos se editan: si el tipo del perfil es concreto se
+    /// usa ese; si es «Automático» (o se edita un perfil por mando) se usa
+    /// el tipo efectivo resuelto.
+    /// </summary>
+    private string ResolveDraftRemapType()
+    {
+        if (_editingDeviceRecord is { } record)
+        {
+            return ResolveVirtualGamepadType(record);
+        }
+
+        return ResolveEditorVirtualGamepadType(DraftProfileVirtualGamepadType);
+    }
+
+    private void SyncDraftRemapType()
+    {
+        string target = ResolveDraftRemapType();
+        if (!string.Equals(DraftVirtualGamepadType, target, StringComparison.Ordinal))
+        {
+            DraftVirtualGamepadType = target;
         }
     }
 
@@ -250,6 +506,18 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         }
     }
 
+    public double MouseMoveSensitivity
+    {
+        get => _mouseMoveSensitivity;
+        set
+        {
+            if (SetProperty(ref _mouseMoveSensitivity, Math.Clamp(value, 0.5d, 15d)))
+            {
+                MarkDraftDirty();
+            }
+        }
+    }
+
     public string StatusMessage
     {
         get => _statusMessage;
@@ -271,18 +539,16 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             {
                 DraftName = value?.DisplayName ?? string.Empty;
                 DraftDescription = value?.Description ?? string.Empty;
-                DraftVirtualGamepadType = _editingDeviceRecord is { } editingRecord
-                    ? editingRecord.DeviceProfile?.VirtualGamepadType is { } deviceType &&
-                      (VirtualGamepadTypes.IsSupported(deviceType) ||
-                       VirtualGamepadTypes.IsAuto(deviceType))
-                        ? deviceType
-                        : VirtualGamepadTypes.InferFromController(editingRecord) ??
-                            VirtualGamepadTypes.Xbox360
-                    : value?.VirtualGamepadType is { } type &&
-                      (VirtualGamepadTypes.IsSupported(type) ||
-                       VirtualGamepadTypes.IsAuto(type))
-                        ? type
-                        : ResolveDefaultVirtualGamepadType();
+                LoadGameProfileRuleDraft(value);
+                DraftProfileVirtualGamepadType = value?.VirtualGamepadType is { } profileType &&
+                    (VirtualGamepadTypes.IsSupported(profileType) ||
+                     VirtualGamepadTypes.IsAuto(profileType))
+                    ? profileType
+                    : ResolveDefaultVirtualGamepadType();
+                DraftVirtualGamepadType = ResolveDraftRemapType();
+                _sharedAxisSettingsType = VirtualGamepadTypes.IsAuto(DraftProfileVirtualGamepadType)
+                    ? DraftVirtualGamepadType
+                    : null;
             }
             finally
             {
@@ -294,6 +560,14 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             {
                 _typeMappingDrafts.Clear();
                 LoadMappingRows(value);
+            }
+            catch (Exception exception)
+            {
+                WriteAutoHideDiagnostic(
+                    DiagnosticLogLevel.Error,
+                    $"Falló la recarga del editor de perfil. perfil={value?.DisplayName ?? "(ninguno)"}; " +
+                    $"error={exception}");
+                _reportError?.Invoke("No se pudo recargar el editor de perfil.", exception);
             }
             finally
             {
@@ -308,6 +582,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
 
             OnPropertyChanged(nameof(ShowDeleteButton));
             OnPropertyChanged(nameof(ShowRestoreButton));
+            OnPropertyChanged(nameof(ShowGameProfileRulesSection));
             NotifyCommandsCanExecuteChanged();
         }
     }
@@ -341,22 +616,40 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
     {
         _selectedProfileTab = value;
         OnPropertyChanged();
+        // Al elegir una pestaña de perfil compartido se abandona el modo
+        // «perfil por mando»: si no, _editingDeviceRecord quedaba activo,
+        // ocultaba el botón Eliminar y los borrados caían en el camino de
+        // perfil-de-dispositivo aunque se estuviera viendo un perfil normal.
+        if (_editingDeviceRecord is not null)
+        {
+            _editingDeviceRecord = null;
+            OnPropertyChanged(nameof(IsEditingDeviceProfile));
+            OnPropertyChanged(nameof(ShowDeleteButton));
+            OnPropertyChanged(nameof(ShowRestoreButton));
+            OnPropertyChanged(nameof(IsNotEditingDeviceProfile));
+            OnPropertyChanged(nameof(ShowGameProfileRulesSection));
+            OnPropertyChanged(nameof(EditorTitle));
+            OnPropertyChanged(nameof(ShowRemapTypeSelector));
+            NotifyCommandsCanExecuteChanged();
+            _assignCommand.NotifyCanExecuteChanged();
+        }
+
         SelectedProfile = value;
     }
 
     private async Task ConfirmProfileTabSwitchAsync(ControllerProfile target)
     {
-        System.Windows.MessageBoxResult choice = System.Windows.MessageBox.Show(
-            System.Windows.Application.Current?.MainWindow,
-            "Hay cambios sin guardar en el perfil actual.\n\n" +
-            "Sí = guardar y cambiar de perfil\n" +
-            "No = descartar los cambios\n" +
-            "Cancelar = quedarse en este perfil",
+        Views.AppDialogResult choice = Views.AppDialog.ShowYesNoCancel(
             "Cambios sin guardar",
-            System.Windows.MessageBoxButton.YesNoCancel,
-            System.Windows.MessageBoxImage.Question);
+            "Hay cambios sin guardar en el perfil actual.\n\n" +
+            "¿Qué deseas hacer?",
+            yesLabel: "Guardar y cambiar",
+            noLabel: "Descartar",
+            cancelLabel: "Cancelar",
+            icon: Views.AppDialogIcon.Question,
+            owner: System.Windows.Application.Current?.MainWindow);
 
-        if (choice == System.Windows.MessageBoxResult.Cancel)
+        if (choice == Views.AppDialogResult.Cancel)
         {
             // El TabControl ya seleccionó visualmente la otra pestaña;
             // se vuelve a empujar la actual para revertir el resaltado.
@@ -364,7 +657,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             return;
         }
 
-        if (choice == System.Windows.MessageBoxResult.Yes)
+        if (choice == Views.AppDialogResult.Yes)
         {
             await SaveAsync();
             if (_draftDirty)
@@ -413,9 +706,12 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(ShowDeleteButton));
             OnPropertyChanged(nameof(ShowRestoreButton));
             OnPropertyChanged(nameof(IsNotEditingDeviceProfile));
+            OnPropertyChanged(nameof(ShowGameProfileRulesSection));
             OnPropertyChanged(nameof(EditorTitle));
+            OnPropertyChanged(nameof(ShowRemapTypeSelector));
             NotifyCommandsCanExecuteChanged();
             _assignCommand.NotifyCanExecuteChanged();
+            _ = RefreshPhysicalControlCapsAsync();
         }
     }
 
@@ -446,9 +742,12 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 OnPropertyChanged(nameof(ShowDeleteButton));
                 OnPropertyChanged(nameof(ShowRestoreButton));
                 OnPropertyChanged(nameof(IsNotEditingDeviceProfile));
+            OnPropertyChanged(nameof(ShowGameProfileRulesSection));
                 OnPropertyChanged(nameof(EditorTitle));
+                OnPropertyChanged(nameof(ShowRemapTypeSelector));
                 NotifyCommandsCanExecuteChanged();
                 _assignCommand.NotifyCanExecuteChanged();
+                _ = RefreshPhysicalControlCapsAsync();
             }
         }
     }
@@ -478,12 +777,20 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
 
     public bool IsEditingDeviceProfile => _editingDeviceRecord is not null;
     public bool IsNotEditingDeviceProfile => _editingDeviceRecord is null;
+    /// <summary>Las reglas «programa → perfil» para todos los mandos solo se
+    /// editan en el ajuste global; en el resto de perfiles no aplican.</summary>
+    public bool ShowGameProfileRulesSection =>
+        IsNotEditingDeviceProfile &&
+        SelectedProfile is not null &&
+        ControllerProfile.IsGlobalPreset(SelectedProfile);
     public string EditorTitle => IsEditingDeviceProfile
         ? "Perfil por mando"
         : "Detalles del perfil";
 
     public bool ShowDeleteButton => !IsEditingDeviceProfile &&
-        SelectedProfile is not null && !IsBuiltinProfile(SelectedProfile);
+        SelectedProfile is not null &&
+        Profiles.Contains(SelectedProfile) &&
+        !IsBuiltinProfile(SelectedProfile);
     public bool ShowRestoreButton =>
         !IsEditingDeviceProfile && SelectedProfile is not null;
 
@@ -502,7 +809,6 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         Func<ConnectedGamepad, Task<bool>>? showPhysicalDevice = null,
         Func<ConnectedGamepad, bool>? isPhysicalDevicePresent = null,
         Action<DiagnosticLogLevel, string, Exception?>? writeDiagnostic = null,
-        Func<string>? defaultVirtualGamepadType = null,
         ISonyControllerLedService? ledService = null,
         IControllerPowerOffService? powerOffService = null,
         Func<int>? defaultInputPollIntervalMs = null,
@@ -510,7 +816,9 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         IGlobalPresetRepository? globalPresetRepository = null,
         Func<ConnectedGamepad, Task<bool>>? saveUnsavedController = null,
         Action<string, string, string[]>? notifyEvent = null,
-        Func<bool>? batteryNotifyRepeatEnabled = null)
+        Func<bool>? batteryNotifyRepeatEnabled = null,
+        GameInputExtraButtonService? gameInputService = null,
+        Func<bool>? forwardTriggerEffects = null)
     {
         _profileRepository = profileRepository;
         _controllerRepository = controllerRepository;
@@ -529,7 +837,8 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         _saveUnsavedController = saveUnsavedController;
         _notifyEvent = notifyEvent;
         _batteryNotifyRepeatEnabled = batteryNotifyRepeatEnabled;
-        _defaultVirtualGamepadType = defaultVirtualGamepadType;
+        _gameInputService = gameInputService;
+        _forwardTriggerEffects = forwardTriggerEffects;
         _ledService = ledService;
         _powerOffService = powerOffService;
         _defaultInputPollIntervalMs = defaultInputPollIntervalMs;
@@ -537,6 +846,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         if (_virtualGamepadService is not null)
         {
             _virtualGamepadService.RumbleReceived += OnVirtualRumbleOutput;
+            _virtualGamepadService.TriggerEffectReceived += OnVirtualTriggerEffect;
         }
         ButtonMappingRows.CollectionChanged += OnDraftRowsCollectionChanged;
         AxisMappingRows.CollectionChanged += OnDraftRowsCollectionChanged;
@@ -665,6 +975,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
     public void UpdateAllConnectedDevices(IEnumerable<ConnectedGamepad> devices)
     {
         _allConnectedDevices = devices.ToArray();
+        _ = RefreshPhysicalControlCapsAsync();
     }
 
     /// <summary>
@@ -682,6 +993,8 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         RemoveWhere(_lastBatteryLevels, IsStale);
         RemoveWhere(_batteryAlertActive, IsStale);
         RemoveWhere(_batteryAlertNotifyMs, IsStale);
+        RemoveWhere(_batteryAlertSinceMs, IsStale);
+        _batteryAlertNotified.RemoveWhere(key => !active.Contains(key));
         RemoveWhere(_lastLedIdleRefreshMs, IsStale);
         RemoveWhere(_lastComboProfileLog, IsStale);
         RemoveWhere(_lastLedWrites, IsStale);
@@ -691,6 +1004,39 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         RemoveWhere(_physicalPresenceMissingSinceMs, IsStale);
         RemoveWhere(_lastPhysicalRescanMs, IsStale);
         RemoveWhere(_saveComboLastReadMs, IsStale);
+        RemoveWhere(_rumbleZeroPendingMs, IsStale);
+        RemoveWhere(_gameProfileOverrides, IsStale);
+        RemoveWhere(_comboProfileOverrides, IsStale);
+        RemoveWhere(_typeSyncAttempts, IsStale);
+        RemoveWhere(_typeSyncRestartMs, IsStale);
+        RemoveWhere(_comboVirtualTypeOverrides, IsStale);
+        foreach ((string staleKey, XboxHapticState staleHaptics) in
+            _xboxHapticStates.Where(pair => IsStale(pair.Key)).ToArray())
+        {
+            _xboxHapticStates.Remove(staleKey);
+            if (staleHaptics.DevicePath is { } stalePath)
+            {
+                _gameInputService?.TrySetRumble(stalePath, 0f, 0f, 0f, 0f);
+            }
+        }
+
+        // Gatillos adaptativos: al terminar la sesión virtual hay que apagar
+        // los efectos en el DualSense físico (modo 0x05 = Off) o quedarían
+        // activos hasta el próximo informe del juego.
+        foreach ((string staleKey, string stalePath) in
+            _adaptiveTriggerPaths.Where(pair => IsStale(pair.Key)).ToArray())
+        {
+            _adaptiveTriggerPaths.Remove(staleKey);
+            var probe = new ConnectedGamepad
+            {
+                DeviceKey = staleKey,
+                Name = string.Empty,
+                DevicePath = stalePath
+            };
+            _ = _ledService?.TrySetAdaptiveTriggersAsync(
+                probe, AdaptiveTriggerOff, AdaptiveTriggerOff);
+        }
+
         _comboEvaluator.RemoveStale(active);
         _saveComboEvaluator.RemoveStale(active);
     }
@@ -709,6 +1055,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
     public async Task ReadVirtualGamepadInputsAsync(
         CancellationToken cancellationToken = default)
     {
+        UpdateGameProfileOverrides();
         if (_inputService is null || _virtualGamepadService is null)
         {
             return;
@@ -716,6 +1063,33 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
 
         foreach (VirtualGamepadControllerViewModel item in VirtualGamepads.ToArray())
         {
+            // Latido de diagnóstico del bucle de salida virtual: si los combos
+            // de perfil no disparan, este registro muestra si el ítem tiene
+            // dispositivo, si la salida está registrada como activa y qué
+            // perfil/combos se están evaluando.
+            string diagKey = $"{item.Record.ControllerId:N}|{item.ConnectedDevice?.DeviceKey ?? "(sin dispositivo)"}";
+            long diagNow = Environment.TickCount64;
+            if (!_lastVirtualLoopDiagMs.TryGetValue(diagKey, out long lastDiag) ||
+                diagNow - lastDiag >= VirtualLoopDiagIntervalMs)
+            {
+                _lastVirtualLoopDiagMs[diagKey] = diagNow;
+                ControllerProfile? diagProfile = EffectiveProfileFor(
+                    item, item.ConnectedDevice?.DeviceKey);
+                ConnectedGamepad? diagDevice = item.ConnectedDevice;
+                string diagDeviceText = diagDevice is { } dd ? DescribeDevice(dd) : "(sin dispositivo)";
+                bool diagRunning = diagDevice is not null &&
+                    _virtualGamepadService.IsRunningFor(diagDevice.DeviceKey);
+                WriteAutoHideDiagnostic(
+                    DiagnosticLogLevel.Information,
+                    $"Bucle salida virtual. Controlador={item.Record.ControllerId}; " +
+                    $"mando={diagDeviceText}; " +
+                    $"corriendo={diagRunning}; " +
+                    $"iniciado={item.IsRunning}; estado=\"{item.StatusMessage}\"; " +
+                    $"primerPlano={_foregroundExeDetail}; " +
+                    $"perfil=\"{diagProfile?.DisplayName ?? "(ninguno)"}\"; " +
+                    $"combos={diagProfile?.Combos?.Count ?? -1}.");
+            }
+
             if (item.ConnectedDevice is not { } device)
             {
                 continue;
@@ -771,6 +1145,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                         {
                             await _virtualGamepadService.StopAsync(device.DeviceKey, cancellationToken);
                             _comboEvaluator.Reset(device.DeviceKey);
+            InputInjection.ReleaseDevice(device.DeviceKey);
                             await RestoreAutoHiddenDeviceAsync(device);
                             _autoHiddenPresenceStates.Remove(device.DeviceKey);
                             _hiddenInputUnavailableStates.Remove(device.DeviceKey);
@@ -794,7 +1169,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                             // ocultarlo y entrar en bucle.
                             _autoHideSuppressedControllers.Add(item.Record.ControllerId);
                             bool physicalDeviceRestored =
-                                await RestoreAutoHiddenDeviceAsync(device, force: true);
+                                await RestoreAutoHiddenDeviceAsync(device);
                             WriteAutoHideDiagnostic(
                                 DiagnosticLogLevel.Warning,
                                 $"Se agotó la espera de lectura. Controlador={item.Record.ControllerId}; " +
@@ -818,8 +1193,13 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                     }
 
                     _hiddenInputUnavailableStates.Remove(device.DeviceKey);
+                    WriteAutoHideDiagnostic(
+                        DiagnosticLogLevel.Warning,
+                        $"Lectura nula del mando físico; se detiene la salida virtual. " +
+                        $"Controlador={item.Record.ControllerId}; mando={DescribeDevice(device)}.");
                     await _virtualGamepadService.StopAsync(device.DeviceKey, cancellationToken);
                     _comboEvaluator.Reset(device.DeviceKey);
+            InputInjection.ReleaseDevice(device.DeviceKey);
                     await RestoreAutoHiddenDeviceAsync(device);
                     item.SetStatus("La salida se detuvo porque se desconectó el mando físico.");
                     item.Update(
@@ -833,16 +1213,17 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 }
 
                 EvaluateBatteryAlert(item, device, snapshot.BatteryLevel);
-                ControllerProfile? profile = FindAssignedProfile(item.Record);
+                ControllerProfile? profile = EffectiveProfileFor(item, device.DeviceKey);
                 string? runningType = _virtualGamepadService
                     .GetRunningVirtualGamepadType(device.DeviceKey);
                 string effectiveType = VirtualGamepadTypes.IsSupported(runningType)
                     ? runningType!
-                    : ResolveVirtualGamepadType(item.Record);
+                    : ResolveEffectiveVirtualGamepadType(item, device.DeviceKey);
                 if (await CheckPhysicalPresenceAsync(item, device))
                 {
                     await _virtualGamepadService.StopAsync(device.DeviceKey, cancellationToken);
                     _comboEvaluator.Reset(device.DeviceKey);
+            InputInjection.ReleaseDevice(device.DeviceKey);
                     await RestoreAutoHiddenDeviceAsync(device);
                     item.SetStatus("La salida se detuvo porque Windows ya no detecta el mando físico.");
                     item.Update(
@@ -878,6 +1259,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                     device.DeviceKey,
                     snapshot,
                     profile?.Combos);
+                PumpInjectedControls(device, snapshot, profile, effectiveType);
                 GamepadInputSnapshot submitSnapshot = ApplyMotionBias(item.Record, snapshot);
                 _virtualGamepadService.SubmitInputSnapshot(
                     device,
@@ -911,6 +1293,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 _reportError?.Invoke(item.StatusMessage, exception);
                 await _virtualGamepadService.StopAsync(device.DeviceKey, cancellationToken);
                 _comboEvaluator.Reset(device.DeviceKey);
+            InputInjection.ReleaseDevice(device.DeviceKey);
                 await RestoreAutoHiddenDeviceAsync(device);
                 item.Update(
                     item.Record,
@@ -919,6 +1302,18 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                     isRunning: false,
                     ResolveVirtualGamepadType(item.Record));
                 NotifyVirtualOutputStateChanged();
+            }
+            catch (Exception exception)
+            {
+                // Excepciones no contempladas por el filtro anterior (p. ej.
+                // ArgumentException, NullReferenceException): sin este catch
+                // abortarían el método entero y el sondeo del combo «guardar
+                // mando nuevo» —que va al final— no llegaría a ejecutarse.
+                WriteAutoHideDiagnostic(
+                    DiagnosticLogLevel.Error,
+                    $"Error inesperado procesando la salida virtual. " +
+                    $"Controlador={item.Record.ControllerId}; mando={DescribeDevice(device)}.",
+                    exception);
             }
         }
 
@@ -952,14 +1347,24 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         };
 
         long now = Environment.TickCount64;
+        int itemsWithDevice = 0;
+        int saveCandidates = 0;
+        int nullReads = 0;
         foreach (ControllerListItem item in _connectedControllerItems)
         {
             ConnectedGamepad? device = item.ConnectedDevice;
-            if (device is null || !item.CanSave)
+            if (device is null)
             {
                 continue;
             }
 
+            itemsWithDevice++;
+            if (!item.CanSave)
+            {
+                continue;
+            }
+
+            saveCandidates++;
             if (_saveComboLastReadMs.TryGetValue(device.DeviceKey, out long lastRead) &&
                 now - lastRead < SaveComboPollIntervalMs)
             {
@@ -967,11 +1372,33 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             }
 
             _saveComboLastReadMs[device.DeviceKey] = now;
-            GamepadInputSnapshot? snapshot = await _inputService.ReadInputAsync(
-                device.DeviceKey,
-                cancellationToken);
+            GamepadInputSnapshot? snapshot;
+            try
+            {
+                snapshot = await _inputService.ReadInputAsync(
+                    device.DeviceKey,
+                    cancellationToken);
+            }
+            catch (Exception exception) when (
+                exception is InvalidOperationException or
+                ObjectDisposedException or
+                DllNotFoundException or
+                BadImageFormatException or
+                EntryPointNotFoundException or
+                IOException or
+                System.ComponentModel.Win32Exception or
+                UnauthorizedAccessException)
+            {
+                WriteAutoHideDiagnostic(
+                    DiagnosticLogLevel.Warning,
+                    $"Falló la lectura para el combo «guardar mando nuevo». " +
+                    $"mando={DescribeDevice(device)}.",
+                    exception);
+                continue;
+            }
             if (snapshot is null)
             {
+                nullReads++;
                 continue;
             }
 
@@ -984,6 +1411,10 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 continue;
             }
 
+            WriteAutoHideDiagnostic(
+                DiagnosticLogLevel.Information,
+                $"Combo «guardar mando nuevo» detectado. mando={DescribeDevice(device)}; " +
+                $"botones={string.Join("+", config.Buttons)}; retencionMs={config.HoldMilliseconds}.");
             bool saved = await _saveUnsavedController(device);
             _notifyEvent?.Invoke(
                 NotificationEvents.ControllerSaved,
@@ -991,6 +1422,19 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 [saved
                     ? $"«{device.Name}» se registró como mando guardado."
                     : $"No se pudo registrar «{device.Name}». Revisa la pestaña Mandos."]);
+        }
+
+        // Latido de diagnóstico: si el combo no dispara, este registro muestra
+        // si el sondeo llega a ejecutarse y en qué punto se pierden los
+        // candidatos (items, CanSave, lectura nula).
+        if (now - _lastSaveComboDiagMs >= SaveComboDiagIntervalMs)
+        {
+            _lastSaveComboDiagMs = now;
+            WriteAutoHideDiagnostic(
+                DiagnosticLogLevel.Information,
+                $"Sondeo «guardar mando nuevo»: items={_connectedControllerItems.Length}; " +
+                $"conDispositivo={itemsWithDevice}; guardables={saveCandidates}; " +
+                $"lecturasNulas={nullReads}; botones={config.Buttons.Count}.");
         }
     }
 
@@ -1078,6 +1522,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             await LoadGlobalPresetAsync();
             await EnsureGlobalPresetProfileAsync();
             await RemoveLegacyBuiltinProfilesAsync();
+            await MigrateTriggerProcessNamesAsync();
             GlobalPresetEditor ??= new GlobalPresetViewModel(
                 _globalPreset,
                 SaveGlobalPresetAsync);
@@ -1116,6 +1561,91 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         }
     }
 
+    /// <summary>
+    /// Migra las antiguas listas «activar en programas» de cada perfil a
+    /// reglas «programa → perfil» del ajuste global, que es donde viven ahora
+    /// (aplican a todos los mandos sin regla propia). Limpia el campo legado.
+    /// </summary>
+    private async Task MigrateTriggerProcessNamesAsync()
+    {
+        ControllerProfile? global = Profiles.FirstOrDefault(ControllerProfile.IsGlobalPreset);
+        if (global is null || _profileRepository is null)
+        {
+            return;
+        }
+
+        var seen = new HashSet<string>(
+            (global.GameProfiles ?? []).Select(rule =>
+                GameProfileRules.NormalizeExeName(rule.ExeName)),
+            StringComparer.Ordinal);
+        var additions = new List<GameProfileRule>();
+        var migrated = new List<ControllerProfile>();
+        foreach (ControllerProfile profile in Profiles)
+        {
+            if (profile.TriggerProcessNames.Count == 0)
+            {
+                continue;
+            }
+
+            migrated.Add(profile);
+            foreach (string exe in profile.TriggerProcessNames)
+            {
+                string normalized = GameProfileRules.NormalizeExeName(exe);
+                if (normalized.Length > 0 && seen.Add(normalized))
+                {
+                    additions.Add(new GameProfileRule
+                    {
+                        ExeName = normalized,
+                        ProfileId = profile.ProfileId
+                    });
+                }
+            }
+        }
+
+        if (migrated.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            if (additions.Count > 0)
+            {
+                ControllerProfile updatedGlobal = global with
+                {
+                    GameProfiles = GameProfileRules.Normalize(
+                        [.. (global.GameProfiles ?? []), .. additions]),
+                    UpdatedAtUtc = now
+                };
+                await _profileRepository.SaveAsync(updatedGlobal);
+                ReplaceProfile(global.ProfileId, updatedGlobal);
+            }
+
+            foreach (ControllerProfile profile in migrated)
+            {
+                ControllerProfile cleared = profile with
+                {
+                    TriggerProcessNames = [],
+                    UpdatedAtUtc = now
+                };
+                await _profileRepository.SaveAsync(cleared);
+                ReplaceProfile(profile.ProfileId, cleared);
+            }
+
+            WriteAutoHideDiagnostic(
+                DiagnosticLogLevel.Information,
+                $"Migración de activación por programa: {additions.Count} regla(s) movidas al ajuste global.");
+        }
+        catch (Exception exception) when (
+            exception is InvalidDataException or IOException or UnauthorizedAccessException)
+        {
+            WriteAutoHideDiagnostic(
+                DiagnosticLogLevel.Warning,
+                $"No se pudo migrar la activación por programa: {exception.Message}");
+        }
+    }
+
     private async Task CreateAsync()
     {
         if (_profileRepository is null || IsBusy)
@@ -1131,9 +1661,9 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         {
             ProfileId = Guid.NewGuid(),
             DisplayName = name,
-            VirtualGamepadType = VirtualGamepadTypes.IsSupported(DraftVirtualGamepadType) ||
-                VirtualGamepadTypes.IsAuto(DraftVirtualGamepadType)
-                ? DraftVirtualGamepadType
+            VirtualGamepadType = VirtualGamepadTypes.IsSupported(DraftProfileVirtualGamepadType) ||
+                VirtualGamepadTypes.IsAuto(DraftProfileVirtualGamepadType)
+                ? DraftProfileVirtualGamepadType
                 : ResolveDefaultVirtualGamepadType(),
             CreatedAtUtc = now,
             UpdatedAtUtc = now
@@ -1182,9 +1712,9 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         }
 
         CaptureMappingDraft(DraftVirtualGamepadType);
-        string profileType = VirtualGamepadTypes.IsSupported(DraftVirtualGamepadType) ||
-            VirtualGamepadTypes.IsAuto(DraftVirtualGamepadType)
-            ? DraftVirtualGamepadType
+        string profileType = VirtualGamepadTypes.IsSupported(DraftProfileVirtualGamepadType) ||
+            VirtualGamepadTypes.IsAuto(DraftProfileVirtualGamepadType)
+            ? DraftProfileVirtualGamepadType
             : selected.VirtualGamepadType;
         Dictionary<string, ControllerProfileMapping> typeMappings = BuildTypeMappings(selected);
         ControllerProfileMapping primaryMapping =
@@ -1205,6 +1735,10 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 TypeMappings = typeMappings,
                 VirtualGamepadType = profileType,
                 Combos = combos,
+                GameProfiles = ControllerProfile.IsGlobalPreset(selected)
+                    ? GameProfileRules.Normalize(ReadGameProfileRuleDraft())
+                    : [],
+                TriggerProcessNames = [],
                 UpdatedAtUtc = DateTimeOffset.UtcNow
             };
             await _profileRepository.SaveAsync(updated);
@@ -1216,11 +1750,29 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
 
             RebuildProfileEditorTabs();
             RebuildAssignmentChoices();
+            WriteAutoHideDiagnostic(
+                DiagnosticLogLevel.Information,
+                $"Estado del editor tras guardar perfil. perfil={updated.DisplayName}; " +
+                $"tabs={ProfileEditorTabs.Count}; " +
+                $"tabSel={_selectedProfileTab?.DisplayName ?? "(null)"}; " +
+                $"sel={_selectedProfile?.DisplayName ?? "(null)"}; " +
+                $"editandoMando={_editingDeviceRecord?.ControllerId.ToString() ?? "(no)"}; " +
+                $"dirty={_draftDirty}; " +
+                $"filas={ButtonMappingRows.Count}b+{AxisMappingRows.Count}a+{ComboRows.Count}c.");
             // Cualquier cambio guardado (mapeos, combos, tipo, deadzones)
             // debe aplicarse ya: se reinician las salidas que usan este
             // perfil aunque el tipo de mando virtual no haya cambiado.
             await RestartVirtualGamepadsForProfileAsync(updated.ProfileId);
             _draftDirty = false;
+            WriteAutoHideDiagnostic(
+                DiagnosticLogLevel.Information,
+                $"Estado del editor tras reinicio de salidas. perfil={updated.DisplayName}; " +
+                $"tabs={ProfileEditorTabs.Count}; " +
+                $"tabSel={_selectedProfileTab?.DisplayName ?? "(null)"}; " +
+                $"sel={_selectedProfile?.DisplayName ?? "(null)"}; " +
+                $"editandoMando={_editingDeviceRecord?.ControllerId.ToString() ?? "(no)"}; " +
+                $"dirty={_draftDirty}; " +
+                $"filas={ButtonMappingRows.Count}b+{AxisMappingRows.Count}a+{ComboRows.Count}c.");
 
             StatusMessage = "Perfil guardado.";
         }
@@ -1266,11 +1818,14 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 DisplayName = deviceRecord.DisplayName
             };
         CaptureMappingDraft(DraftVirtualGamepadType);
-        string profileType = VirtualGamepadTypes.IsSupported(DraftVirtualGamepadType) ||
-            VirtualGamepadTypes.IsAuto(DraftVirtualGamepadType)
-            ? DraftVirtualGamepadType
-            : VirtualGamepadTypes.InferFromController(deviceRecord) ??
-                VirtualGamepadTypes.Xbox360;
+        // El tipo de salida del perfil por-mando se conserva; el selector de
+        // remapeo no debe reescribirlo. Perfiles nuevos quedan en «Automático»
+        // para que resuelva por fabricante/override del mando.
+        string profileType = deviceRecord.DeviceProfile?.VirtualGamepadType is { } existingType &&
+            (VirtualGamepadTypes.IsSupported(existingType) ||
+             VirtualGamepadTypes.IsAuto(existingType))
+            ? existingType
+            : VirtualGamepadTypes.Auto;
         Dictionary<string, ControllerProfileMapping> typeMappings = BuildTypeMappings(baseline);
         ControllerProfileMapping primaryMapping =
             typeMappings[VirtualGamepadTypes.Normalize(
@@ -1291,6 +1846,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 TypeMappings = typeMappings,
                 VirtualGamepadType = profileType,
                 Combos = combos,
+                GameProfiles = [],
                 UpdatedAtUtc = DateTimeOffset.UtcNow
             };
             ControllerRecord updatedRecord = deviceRecord with
@@ -1364,6 +1920,27 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         }
 
         bool restoreFactory = IsBuiltinProfile(selected);
+        // Restaurar sobrescribe todo el contenido del perfil (o el ajuste
+        // global con valores de fábrica, incluidos 0 combos): es destructivo
+        // y no se puede deshacer, así que pide confirmación explícita.
+        string restoreWarning = restoreFactory
+            ? "Esto reemplazará todos los mapeos, combos y ajustes del «Ajuste global» " +
+              "por los valores de fábrica.\n\n¿Deseas continuar?"
+            : $"Esto reemplazará todos los mapeos y combos de «{selected.DisplayName}» " +
+              "por los del «Ajuste global».\n\n¿Deseas continuar?";
+        Views.AppDialogResult choice = Views.AppDialog.Show(
+            restoreFactory ? "Restaurar ajuste global" : "Restaurar perfil",
+            restoreWarning,
+            yesNo: true,
+            icon: Views.AppDialogIcon.Warning,
+            owner: System.Windows.Application.Current?.MainWindow,
+            yesLabel: "Restaurar",
+            noLabel: "Cancelar");
+        if (choice != Views.AppDialogResult.Yes)
+        {
+            return;
+        }
+
         ControllerProfile source = restoreFactory ? CreateFactoryProfile() : builtin;
         ControllerProfile updated = CopyProfileContent(source) with
         {
@@ -1426,8 +2003,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         {
             ProfileId = Guid.NewGuid(),
             DisplayName = "Perfil por mando",
-            VirtualGamepadType = VirtualGamepadTypes.InferFromController(deviceRecord) ??
-                VirtualGamepadTypes.Xbox360,
+            VirtualGamepadType = VirtualGamepadTypes.Auto,
             Description = string.Empty,
             CreatedAtUtc = DateTimeOffset.UtcNow,
             UpdatedAtUtc = DateTimeOffset.UtcNow
@@ -1496,7 +2072,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         ProfileId = Guid.NewGuid(),
         DisplayName = ControllerProfile.GlobalPresetName,
         Description = ControllerProfile.GlobalPresetDescription,
-        VirtualGamepadType = VirtualGamepadTypes.Default
+        VirtualGamepadType = VirtualGamepadTypes.Auto
     };
 
     private static ControllerProfile CopyProfileContent(ControllerProfile source) => source with
@@ -1512,7 +2088,8 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 ButtonMappings = new Dictionary<string, string>(pair.Value.ButtonMappings),
                 AxisMappings = new Dictionary<string, string>(pair.Value.AxisMappings),
                 AxisInversions = new Dictionary<string, bool>(pair.Value.AxisInversions),
-                DeadZones = new Dictionary<string, double>(pair.Value.DeadZones)
+                DeadZones = new Dictionary<string, double>(pair.Value.DeadZones),
+                MouseMoveSensitivity = pair.Value.MouseMoveSensitivity
             },
             StringComparer.Ordinal),
         Combos = source.Combos.Select(combo => combo with
@@ -1569,11 +2146,20 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
     }
     private async Task DuplicateAsync()
     {
-        if (_profileRepository is null || SelectedProfile is not { } selected || IsBusy ||
-            !Profiles.Contains(selected))
+        if (_profileRepository is null || SelectedProfile is not { } selected || IsBusy)
         {
             return;
         }
+
+        ControllerProfile? canonical = Profiles.FirstOrDefault(
+            profile => profile.ProfileId == selected.ProfileId);
+        if (canonical is null)
+        {
+            StatusMessage = "El perfil seleccionado ya no está en el catálogo; no se puede duplicar.";
+            return;
+        }
+
+        selected = canonical;
 
         ControllerProfile duplicate = selected with
         {
@@ -1592,7 +2178,8 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                     ButtonMappings = new Dictionary<string, string>(pair.Value.ButtonMappings),
                     AxisMappings = new Dictionary<string, string>(pair.Value.AxisMappings),
                     AxisInversions = new Dictionary<string, bool>(pair.Value.AxisInversions),
-                    DeadZones = new Dictionary<string, double>(pair.Value.DeadZones)
+                    DeadZones = new Dictionary<string, double>(pair.Value.DeadZones),
+                    MouseMoveSensitivity = pair.Value.MouseMoveSensitivity
                 },
                 StringComparer.Ordinal),
             Combos = selected.Combos.Select(combo => combo with
@@ -1613,11 +2200,24 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             return;
         }
 
-        if (_profileRepository is null || SelectedProfile is not { } selected || IsBusy ||
-            !Profiles.Contains(selected))
+        if (_profileRepository is null || SelectedProfile is not { } selected || IsBusy)
         {
             return;
         }
+
+        // SelectedProfile puede contener una instancia que ya no está en el
+        // catálogo (p. ej. un perfil por mando embebido en el registro del
+        // controlador). Se resuelve la instancia canónica por id; si no
+        // existe, se avisa en lugar de fallar en silencio.
+        ControllerProfile? canonical = Profiles.FirstOrDefault(
+            profile => profile.ProfileId == selected.ProfileId);
+        if (canonical is null)
+        {
+            StatusMessage = "El perfil seleccionado ya no está en el catálogo; no se puede eliminar.";
+            return;
+        }
+
+        selected = canonical;
 
         if (IsBuiltinProfile(selected))
         {
@@ -1900,19 +2500,87 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         // global») durante el Clear/Add y hay que poder restaurarla.
         Guid? keepProfileId = _selectedProfile?.ProfileId;
 
-        ProfileEditorTabs.Clear();
         ControllerProfile? global = Profiles.FirstOrDefault(ControllerProfile.IsGlobalPreset);
+        var desired = new List<ControllerProfile>();
         if (global is not null)
         {
-            ProfileEditorTabs.Add(global);
+            desired.Add(global);
         }
 
         foreach (ControllerProfile profile in Profiles)
         {
             if (!ControllerProfile.IsGlobalPreset(profile))
             {
-                ProfileEditorTabs.Add(profile);
+                desired.Add(profile);
             }
+        }
+
+        // Si las pestañas no cambiaron de composición (p. ej. tras guardar un
+        // perfil), no se reconstruye la colección: un Clear+Add sobre el
+        // ItemsSource del TabControl puede dejar el contenido sin realizar
+        // aunque la selección sea correcta (editor en blanco). Solo se
+        // sustituyen in-place las entradas cuyo contenido cambió.
+        bool sameComposition = desired.Count == ProfileEditorTabs.Count;
+        if (sameComposition)
+        {
+            for (int index = 0; index < desired.Count; index++)
+            {
+                if (ProfileEditorTabs[index].ProfileId != desired[index].ProfileId)
+                {
+                    sameComposition = false;
+                    break;
+                }
+            }
+        }
+
+        if (sameComposition)
+        {
+            // Solo se sustituye in-place lo que afecta a la cabecera de la
+            // pestaña (el nombre). Cambios internos del perfil (mapeos,
+            // combos, tipo) no tocan la colección: cualquier mutación del
+            // ItemsSource puede desrealizar el contenido del TabControl y
+            // dejar el editor en blanco hasta cambiar de pestaña.
+            for (int index = 0; index < desired.Count; index++)
+            {
+                if (!string.Equals(
+                        ProfileEditorTabs[index].DisplayName,
+                        desired[index].DisplayName,
+                        StringComparison.Ordinal))
+                {
+                    ProfileEditorTabs[index] = desired[index];
+                }
+            }
+        }
+        else
+        {
+            ProfileEditorTabs.Clear();
+            foreach (ControllerProfile tab in desired)
+            {
+                ProfileEditorTabs.Add(tab);
+            }
+        }
+
+        if (IsEditingDeviceProfile)
+        {
+            // En modo «perfil por mando» SelectedProfile es el perfil
+            // embebido del controlador, no una pestaña del catálogo:
+            // reconstruir no debe reasignarlo a la primera pestaña ni sacar
+            // al usuario de la edición del dispositivo.
+            ControllerProfile? keepTab = _selectedProfileTab is { } currentTab
+                ? ProfileEditorTabs.FirstOrDefault(tab => tab.ProfileId == currentTab.ProfileId)
+                : null;
+            _selectedProfileTab = keepTab ?? ProfileEditorTabs.FirstOrDefault();
+            OnPropertyChanged(nameof(SelectedProfileTab));
+
+            Guid? keepTabId = _selectedProfileTab?.ProfileId;
+            if (keepTabId is { } tabId && System.Windows.Application.Current is not null)
+            {
+                System.Windows.Application.Current.Dispatcher.BeginInvoke(
+                    () => RestoreProfileTabSelection(tabId),
+                    System.Windows.Threading.DispatcherPriority.Background);
+            }
+
+            return;
         }
 
         ControllerProfile? selected = keepProfileId is { } id
@@ -1958,7 +2626,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(SelectedProfileTab));
         }
 
-        if (_selectedProfile?.ProfileId != profileId)
+        if (!IsEditingDeviceProfile && _selectedProfile?.ProfileId != profileId)
         {
             SelectedProfile = tab;
         }
@@ -2002,16 +2670,47 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
     private ControllerProfileMapping GetMappingDraft(ControllerProfile? profile, string type)
     {
         string normalized = ResolveEditorVirtualGamepadType(type);
-        return _typeMappingDrafts.TryGetValue(normalized, out ControllerProfileMapping? draft)
+        ControllerProfileMapping mapping = _typeMappingDrafts.TryGetValue(
+                normalized, out ControllerProfileMapping? draft)
             ? draft
             : profile?.GetMappingsFor(normalized) ?? new ControllerProfileMapping();
+        return WithSharedAxisSettings(profile, normalized, mapping);
+    }
+
+    /// <summary>
+    /// Con tipo de perfil «Automático» los ajustes de ejes/gatillos (zona
+    /// muerta, velocidad de ratón, mapeo e inversión) son únicos para todos
+    /// los tipos de remapeo: se toman siempre del tipo compartido.
+    /// </summary>
+    private ControllerProfileMapping WithSharedAxisSettings(
+        ControllerProfile? profile,
+        string normalizedType,
+        ControllerProfileMapping mapping)
+    {
+        if (_sharedAxisSettingsType is not { } sharedType ||
+            string.Equals(normalizedType, sharedType, StringComparison.Ordinal))
+        {
+            return mapping;
+        }
+
+        ControllerProfileMapping shared = _typeMappingDrafts.TryGetValue(
+                sharedType, out ControllerProfileMapping? sharedDraft)
+            ? sharedDraft
+            : profile?.GetMappingsFor(sharedType) ?? new ControllerProfileMapping();
+        return mapping with
+        {
+            AxisMappings = shared.AxisMappings,
+            AxisInversions = shared.AxisInversions,
+            DeadZones = shared.DeadZones,
+            MouseMoveSensitivity = shared.MouseMoveSensitivity
+        };
     }
 
     private void CaptureMappingDraft(string type)
     {
         string normalized = ResolveEditorVirtualGamepadType(type);
         ControllerProfileMapping existing = GetMappingDraft(SelectedProfile, normalized);
-        _typeMappingDrafts[normalized] = new ControllerProfileMapping
+        var captured = new ControllerProfileMapping
         {
             ButtonMappings = CreateMappingDictionary(existing.ButtonMappings, ButtonMappingRows),
             AxisMappings = CreateMappingDictionary(existing.AxisMappings, AxisMappingRows),
@@ -2019,8 +2718,28 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             DeadZones = CreateDeadZoneDictionary(
                 existing.DeadZones,
                 LeftStickDeadZone,
-                RightStickDeadZone)
+                RightStickDeadZone),
+            MouseMoveSensitivity = MouseMoveSensitivity
         };
+        _typeMappingDrafts[normalized] = captured;
+
+        // Con «Automático» los ajustes de ejes/gatillos son compartidos: lo
+        // editado en cualquier tipo se propaga al tipo que hace de referencia.
+        if (_sharedAxisSettingsType is { } sharedType &&
+            !string.Equals(normalized, sharedType, StringComparison.Ordinal))
+        {
+            ControllerProfileMapping sharedBase = _typeMappingDrafts.TryGetValue(
+                    sharedType, out ControllerProfileMapping? sharedDraft)
+                ? sharedDraft
+                : SelectedProfile?.GetMappingsFor(sharedType) ?? new ControllerProfileMapping();
+            _typeMappingDrafts[sharedType] = sharedBase with
+            {
+                AxisMappings = captured.AxisMappings,
+                AxisInversions = captured.AxisInversions,
+                DeadZones = captured.DeadZones,
+                MouseMoveSensitivity = captured.MouseMoveSensitivity
+            };
+        }
     }
 
     private Dictionary<string, ControllerProfileMapping> BuildTypeMappings(ControllerProfile selected)
@@ -2034,7 +2753,246 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 : selected.GetMappingsFor(option.Id);
         }
 
+        // «Automático»: los ajustes de ejes/gatillos quedan unificados en
+        // todos los tipos aunque solo se hayan editado en uno.
+        if (_sharedAxisSettingsType is { } sharedType &&
+            mappings.TryGetValue(sharedType, out ControllerProfileMapping? sharedMapping))
+        {
+            foreach (string key in mappings.Keys.ToList())
+            {
+                if (string.Equals(key, sharedType, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                mappings[key] = mappings[key] with
+                {
+                    AxisMappings = sharedMapping.AxisMappings,
+                    AxisInversions = sharedMapping.AxisInversions,
+                    DeadZones = sharedMapping.DeadZones,
+                    MouseMoveSensitivity = sharedMapping.MouseMoveSensitivity
+                };
+            }
+        }
+
         return mappings;
+    }
+
+    private static IEnumerable<string> ControlCapsKeys(ConnectedGamepad device)
+    {
+        if (!string.IsNullOrWhiteSpace(device.SerialNumber))
+        {
+            yield return "s:" + device.SerialNumber.Trim();
+        }
+        if (!string.IsNullOrWhiteSpace(device.SdlGuid))
+        {
+            yield return "g:" + device.SdlGuid.Trim();
+        }
+        yield return $"n:{device.Name}|{device.VendorId:x4}|{device.ProductId:x4}";
+    }
+
+    private static IEnumerable<string> ControlCapsKeys(ControllerRecord record)
+    {
+        if (!string.IsNullOrWhiteSpace(record.Identity.BluetoothMac))
+        {
+            yield return "m:" + record.Identity.BluetoothMac.Trim();
+        }
+        if (!string.IsNullOrWhiteSpace(record.Identity.SdlGuid))
+        {
+            yield return "g:" + record.Identity.SdlGuid.Trim();
+        }
+        if (!string.IsNullOrWhiteSpace(record.Identity.Model))
+        {
+            yield return "n:" + record.Identity.Model.Trim();
+        }
+    }
+
+    private ControlCaps? FindKnownControlCaps(ConnectedGamepad device)
+    {
+        foreach (string key in ControlCapsKeys(device))
+        {
+            if (_knownControlCaps.TryGetValue(key, out ControlCaps? caps))
+            {
+                return caps;
+            }
+        }
+        return null;
+    }
+
+    private ControlCaps? FindKnownControlCaps(ControllerRecord record)
+    {
+        foreach (string key in ControlCapsKeys(record))
+        {
+            if (_knownControlCaps.TryGetValue(key, out ControlCaps? caps))
+            {
+                return caps;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Lee los controles que cada mando físico expone realmente (vía el
+    /// mapeo SDL) y filtra las filas del editor de remapeo. En «perfil por
+    /// mando» usa solo el dispositivo del registro; en perfiles compartidos
+    /// usa la unión de todos los mandos a los que puede aplicar el perfil.
+    /// Las capacidades vistas se recuerdan por identidad para mandos
+    /// desconectados («últimos conocidos»).
+    /// </summary>
+    private async Task RefreshPhysicalControlCapsAsync()
+    {
+        if (_capsRefreshInFlight || _inputService is null)
+        {
+            return;
+        }
+        long now = Environment.TickCount64;
+        if (now - _lastCapsRefreshMs < 2000)
+        {
+            return;
+        }
+        _lastCapsRefreshMs = now;
+        _capsRefreshInFlight = true;
+        try
+        {
+            var liveReads = new List<(ConnectedGamepad Device, ControllerRecord? Record)>();
+            if (_editingDeviceRecord is { } editing)
+            {
+                ControllerListItem? item = _connectedControllerItems.FirstOrDefault(
+                    candidate => candidate.SavedRecord?.ControllerId == editing.ControllerId);
+                if (item?.ConnectedDevice is { IsVirtualGamepad: false } editingDevice)
+                {
+                    liveReads.Add((editingDevice, editing));
+                }
+            }
+            else
+            {
+                foreach (ControllerListItem item in _connectedControllerItems)
+                {
+                    if (item.ConnectedDevice is { IsVirtualGamepad: false } device)
+                    {
+                        liveReads.Add((device, item.SavedRecord));
+                    }
+                }
+            }
+
+            foreach ((ConnectedGamepad device, ControllerRecord? record) in liveReads)
+            {
+                GamepadInputSnapshot? snapshot;
+                try
+                {
+                    snapshot = await _inputService.ReadInputAsync(device.DeviceKey);
+                }
+                catch
+                {
+                    continue;
+                }
+                if (snapshot is null)
+                {
+                    continue;
+                }
+
+                var caps = new ControlCaps(
+                    snapshot.Buttons.Select(button => button.Name)
+                        .ToHashSet(StringComparer.Ordinal),
+                    snapshot.Axes.Select(axis => axis.Name)
+                        .ToHashSet(StringComparer.Ordinal));
+                foreach (string key in ControlCapsKeys(device))
+                {
+                    _knownControlCaps[key] = caps;
+                }
+                if (record is not null)
+                {
+                    foreach (string key in ControlCapsKeys(record))
+                    {
+                        _knownControlCaps[key] = caps;
+                    }
+                }
+            }
+
+            ApplyActiveControlCaps();
+        }
+        catch (Exception ex)
+        {
+            WriteAutoHideDiagnostic(
+                DiagnosticLogLevel.Warning,
+                "Error refrescando los controles físicos del editor de remapeo.",
+                ex);
+        }
+        finally
+        {
+            _capsRefreshInFlight = false;
+        }
+    }
+
+    private void ApplyActiveControlCaps()
+    {
+        var relevant = new List<ControlCaps>();
+        if (_editingDeviceRecord is { } editing)
+        {
+            if (FindKnownControlCaps(editing) is { } editingCaps)
+            {
+                relevant.Add(editingCaps);
+            }
+        }
+        else
+        {
+            foreach (ControllerListItem item in _connectedControllerItems)
+            {
+                if (item.ConnectedDevice is { IsVirtualGamepad: false } device &&
+                    FindKnownControlCaps(device) is { } deviceCaps)
+                {
+                    relevant.Add(deviceCaps);
+                }
+            }
+            foreach (ControllerRecord record in SavedControllers.Concat(_temporaryRecords))
+            {
+                if (FindKnownControlCaps(record) is { } recordCaps)
+                {
+                    relevant.Add(recordCaps);
+                }
+            }
+        }
+
+        var buttonNames = new HashSet<string>(StringComparer.Ordinal);
+        var axisNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (ControlCaps caps in relevant)
+        {
+            buttonNames.UnionWith(caps.ButtonNames);
+            axisNames.UnionWith(caps.AxisNames);
+        }
+
+        // Si el conjunto no reconoce ningún control del catálogo (p. ej. un
+        // mando sin mapeo SDL estándar), no se filtra: se muestra todo.
+        bool recognized = buttonNames.Overlaps(
+                GamepadControlCatalog.Buttons
+                    .Select(button => button.InputName)
+                    .OfType<string>()) ||
+            axisNames.Overlaps(
+                GamepadControlCatalog.Axes
+                    .Select(axis => axis.InputName)
+                    .OfType<string>());
+        ControlCaps? active = recognized && relevant.Count > 0
+            ? new ControlCaps(buttonNames, axisNames)
+            : null;
+
+        string signature = active is null
+            ? string.Empty
+            : string.Join("|", buttonNames.OrderBy(name => name, StringComparer.Ordinal)) +
+              "#" + string.Join("|", axisNames.OrderBy(name => name, StringComparer.Ordinal));
+        _activeControlCaps = active;
+        if (signature == _activeCapsSignature)
+        {
+            return;
+        }
+        _activeCapsSignature = signature;
+
+        // Recargar filas solo si no hay ediciones sin guardar: reconstruir
+        // las colecciones marca el borrador como «sucio».
+        if (!_draftDirty)
+        {
+            LoadControlMappingRows(GetMappingDraft(SelectedProfile, DraftVirtualGamepadType));
+            _draftDirty = false;
+        }
     }
 
     private void LoadMappingRows(ControllerProfile? profile)
@@ -2051,7 +3009,11 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 combo.RequiresHold,
                 combo.HoldMilliseconds,
                 combo.ActionType,
-                combo.TargetButtons);
+                combo.TargetButtons,
+                combo.ActionParameter)
+            {
+                ProfileParameterOptions = GetProfileOptions()
+            };
             row.PropertyChanged += OnDraftRowPropertyChanged;
             ComboRows.Add(row);
         }
@@ -2059,31 +3021,58 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         RefreshComboTargetButtons();
     }
 
+    private static readonly HashSet<string> AlwaysVisibleExtraSourceIds = new(StringComparer.Ordinal)
+    {
+        "touchpad", "misc1", "mic", "paddle1", "paddle2", "paddle3", "paddle4"
+    };
+
     private void LoadControlMappingRows(ControllerProfileMapping? mapping)
     {
-        ButtonMappingRows.Clear();
-        foreach (GamepadControlOption source in GamepadControlCatalog.Buttons)
+        IEnumerable<GamepadControlOption> buttonSources = GamepadControlCatalog.AllButtonSources;
+        IEnumerable<GamepadControlOption> axisSources = GamepadControlCatalog.Axes;
+        if (_activeControlCaps is { } caps)
         {
+            // Los botones extra y las direcciones de eje siempre se ofrecen
+            // como fuente; «share» queda filtrado por capacidades porque solo
+            // existe en mandos Microsoft.
+            buttonSources = buttonSources.Where(source =>
+                AlwaysVisibleExtraSourceIds.Contains(source.Id) ||
+                GamepadControlCatalog.IsDirectionalAxisSource(source.Id) ||
+                (source.InputName is not null && caps.ButtonNames.Contains(source.InputName)));
+            axisSources = axisSources.Where(source =>
+                source.InputName is not null && caps.AxisNames.Contains(source.InputName));
+        }
+
+        IReadOnlyList<GamepadControlOption> buttonTargets =
+            GamepadControlCatalog.AllButtonTargetsFor(DraftVirtualGamepadType);
+        ButtonMappingRows.Clear();
+        foreach (GamepadControlOption source in buttonSources)
+        {
+            // Las fuentes extra sin botón equivalente en el mando virtual
+            // (Share, Micrófono, palas…) quedan sin destino por defecto.
+            string fallbackTarget = buttonTargets.Any(target => target.Id == source.Id)
+                ? source.Id
+                : GamepadControlCatalog.NoButtonTarget.Id;
             string target = mapping?.ButtonMappings.TryGetValue(source.Id, out string? mappedTarget) == true
                 ? NormalizeButtonTarget(mappedTarget, source.Id)
-                : source.Id;
+                : fallbackTarget;
             ProfileMappingRow row = new(
                 source,
-                GamepadControlCatalog.GetButtonTargetsFor(DraftVirtualGamepadType),
+                buttonTargets,
                 target);
             row.PropertyChanged += OnDraftRowPropertyChanged;
             ButtonMappingRows.Add(row);
         }
 
         AxisMappingRows.Clear();
-        foreach (GamepadControlOption source in GamepadControlCatalog.Axes)
+        foreach (GamepadControlOption source in axisSources)
         {
             string target = mapping?.AxisMappings.TryGetValue(source.Id, out string? mappedTarget) == true
                 ? NormalizeAxisTarget(mappedTarget, source.Id)
                     : source.Id;
             ProfileMappingRow row = new(
                 source,
-                GamepadControlCatalog.AxisTargets,
+                GamepadControlCatalog.AllAxisTargets,
                 target,
                 mapping?.AxisInversions.TryGetValue(source.Id, out bool isInverted) == true &&
                     isInverted);
@@ -2093,12 +3082,14 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
 
         LeftStickDeadZone = mapping?.DeadZones.GetValueOrDefault("leftStick") ?? 0d;
         RightStickDeadZone = mapping?.DeadZones.GetValueOrDefault("rightStick") ?? 0d;
+        double savedSensitivity = mapping?.MouseMoveSensitivity ?? 0d;
+        MouseMoveSensitivity = savedSensitivity > 0d ? savedSensitivity : 3d;
     }
 
     private void RefreshComboTargetButtons()
     {
         IReadOnlyList<GamepadControlOption> targets =
-            GamepadControlCatalog.GetButtonTargetsFor(
+            GamepadControlCatalog.AllButtonTargetsFor(
                 ResolveEditorVirtualGamepadType(DraftVirtualGamepadType));
         foreach (ProfileComboRow row in ComboRows)
         {
@@ -2111,21 +3102,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
 
     private string ResolveDefaultVirtualGamepadType(ControllerRecord? context)
     {
-        string? inferred = VirtualGamepadTypes.InferFromController(context ?? SelectedController);
-        if (inferred is not null)
-        {
-            return inferred;
-        }
-
-        string? defaultType = _defaultVirtualGamepadType?.Invoke();
-        if (VirtualGamepadTypes.IsAuto(defaultType))
-        {
-            return VirtualGamepadTypes.Xbox360;
-        }
-
-        return VirtualGamepadTypes.IsSupported(defaultType)
-            ? defaultType!
-            : VirtualGamepadTypes.Default;
+        return ResolveAutoVirtualGamepadType(context ?? SelectedController);
     }
 
     private ControllerRecord? EditorContextRecord() =>
@@ -2135,14 +3112,60 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
     {
         if (VirtualGamepadTypes.IsAuto(type))
         {
-            return VirtualGamepadTypes.InferFromController(context ?? EditorContextRecord()) ??
-                VirtualGamepadTypes.Xbox360;
+            return ResolveAutoVirtualGamepadType(context ?? EditorContextRecord());
         }
 
         return VirtualGamepadTypes.Normalize(type);
     }
 
+    /// <summary>
+    /// Resuelve «Automático»: el tipo de mando virtual configurado para el
+    /// fabricante del mando físico (ajuste global), con inferencia por
+    /// hardware como último recurso.
+    /// </summary>
+    private string ResolveAutoVirtualGamepadType(ControllerRecord? record)
+    {
+        VirtualGamepadManufacturer family =
+            VirtualGamepadTypes.InferManufacturerFamily(record);
+        ControllerSettings settings = record is not null
+            ? EffectiveSettings(record)
+            : _globalPreset.Settings;
+        string configured = family switch
+        {
+            VirtualGamepadManufacturer.Sony => settings.AutoVirtualTypeSony,
+            VirtualGamepadManufacturer.Microsoft => settings.AutoVirtualTypeMicrosoft,
+            _ => settings.AutoVirtualTypeOther
+        };
+        if (VirtualGamepadTypes.IsSupported(configured))
+        {
+            return configured;
+        }
+
+        return VirtualGamepadTypes.InferFromController(record) ??
+            VirtualGamepadTypes.Xbox360;
+    }
+
     public string ResolveVirtualGamepadType(ControllerRecord record)
+    {
+        return ResolveVirtualGamepadType(record, FindAssignedProfile(record));
+    }
+
+    /// <summary>
+    /// Tipo de mando virtual resolviendo contra el perfil efectivo (regla de
+    /// juego o combo), no solo el asignado. Misma precedencia: override del
+    /// mando → tipo del perfil → auto → predeterminado.
+    /// </summary>
+    private string ResolveEffectiveVirtualGamepadType(
+        VirtualGamepadControllerViewModel item,
+        string? deviceKey)
+    {
+        return ResolveVirtualGamepadType(
+            item.Record, EffectiveProfileFor(item, deviceKey));
+    }
+
+    private string ResolveVirtualGamepadType(
+        ControllerRecord record,
+        ControllerProfile? profile)
     {
         string? overrideType = record.SettingOverrides?.VirtualGamepadType;
         if (VirtualGamepadTypes.IsSupported(overrideType))
@@ -2150,11 +3173,15 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             return overrideType!;
         }
 
-        string? profileType = FindAssignedProfile(record)?.VirtualGamepadType;
+        if (VirtualGamepadTypes.IsAuto(overrideType))
+        {
+            return ResolveAutoVirtualGamepadType(record);
+        }
+
+        string? profileType = profile?.VirtualGamepadType;
         if (VirtualGamepadTypes.IsAuto(profileType))
         {
-            return VirtualGamepadTypes.InferFromController(record) ??
-                VirtualGamepadTypes.Xbox360;
+            return ResolveAutoVirtualGamepadType(record);
         }
 
         return VirtualGamepadTypes.IsSupported(profileType)
@@ -2198,13 +3225,38 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             string actionType = ComboActionTypes.Normalize(row.ActionType);
             List<string> targetButtons = actionType == ComboActionTypes.Buttons
                 ? row.SelectedTargetButtonIds
-                    .Where(id => GamepadControlCatalog.Buttons.Any(button => button.Id == id))
+                    .Where(id => GamepadControlCatalog.Buttons.Any(button => button.Id == id) ||
+                                 InjectedControlCatalog.IsInjectedButtonTarget(id))
                     .ToList()
                 : [];
             if (actionType == ComboActionTypes.Buttons && targetButtons.Count == 0)
             {
                 error = $"El combo «{comboName}» no tiene botones de salida seleccionados.";
                 return false;
+            }
+
+            string? actionParameter = null;
+            if (actionType == ComboActionTypes.SwitchTypeTo)
+            {
+                actionParameter = VirtualGamepadTypes.Normalize(row.ActionParameter);
+                if (!VirtualGamepadTypes.IsSupported(actionParameter) ||
+                    VirtualGamepadTypes.IsAuto(actionParameter))
+                {
+                    error = $"El combo «{comboName}» debe elegir un tipo de mando virtual específico.";
+                    return false;
+                }
+            }
+
+            if (actionType == ComboActionTypes.SwitchProfile)
+            {
+                if (!Guid.TryParse(row.ActionParameter, out Guid targetProfileId) ||
+                    !Profiles.Any(profile => profile.ProfileId == targetProfileId))
+                {
+                    error = $"El combo «{comboName}» debe elegir un perfil de destino existente.";
+                    return false;
+                }
+
+                actionParameter = targetProfileId.ToString("D");
             }
 
             combos.Add(new ControllerCombo
@@ -2215,12 +3267,22 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 RequiresHold = row.RequiresHold,
                 HoldMilliseconds = holdMilliseconds,
                 ActionType = actionType,
-                TargetButtons = targetButtons
+                TargetButtons = targetButtons,
+                ActionParameter = actionParameter
             });
         }
 
         return true;
     }
+
+    /// <summary>Perfiles del catálogo como opciones de selector (Guid → nombre).</summary>
+    private IReadOnlyList<ProfileOption> GetProfileOptions() =>
+        Profiles
+            .OrderBy(profile => profile.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .Select(profile => new ProfileOption(
+                profile.ProfileId.ToString("D"),
+                profile.DisplayName))
+            .ToArray();
 
     private static Dictionary<string, string> CreateMappingDictionary(
         IReadOnlyDictionary<string, string> existingMappings,
@@ -2254,6 +3316,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             _ => target
         };
         return normalized == GamepadControlCatalog.NoButtonTarget.Id ||
+               InjectedControlCatalog.IsInjectedButtonTarget(normalized) ||
                GamepadControlCatalog.Buttons.Any(button => button.Id == normalized)
             ? normalized
             : sourceId;
@@ -2272,6 +3335,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             _ => target
         };
         return normalized == GamepadControlCatalog.NoButtonTarget.Id ||
+               InjectedControlCatalog.IsInjectedAxisTarget(normalized) ||
                GamepadControlCatalog.Axes.Any(axis => axis.Id == normalized)
             ? normalized
             : sourceId;
@@ -2395,7 +3459,9 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                     EffectiveSettings,
                     ResetSettingOverridesAsync,
                     SaveBoolOverrideAsync,
-                    SaveOverrideValueAsync);
+                    SaveOverrideValueAsync,
+                    SaveGameProfileRulesAsync,
+                    GetProfileOptions);
                 output.SetTemporary(isTemporary);
                 VirtualGamepads.Add(output);
                 output.PropertyChanged += OnVirtualGamepadItemPropertyChanged;
@@ -2449,14 +3515,35 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                     running = false;
                 }
             }
+            else if (previousDevice is not null &&
+                     connectedDevice is not null &&
+                     previousDevice.DeviceKey != connectedDevice.DeviceKey &&
+                     _autoHiddenDeviceKeys.Contains(previousDevice.DeviceKey) &&
+                     IsSamePhysicalDevice(previousDevice, connectedDevice))
+            {
+                // La salida virtual no corre pero el mando sigue en la lista
+                // negra de HidHide y se reconectó con otra clave SDL:
+                // migrar el seguimiento para poder mostrarlo.
+                _autoHiddenDeviceKeys.Remove(previousDevice.DeviceKey);
+                _autoHiddenDeviceKeys.Add(connectedDevice.DeviceKey);
+                _autoHiddenPresenceStates.Remove(previousDevice.DeviceKey);
+                _hiddenInputUnavailableStates.Remove(previousDevice.DeviceKey);
+                _lastAutoHideRestoreAttemptMs.Remove(previousDevice.DeviceKey);
+                connectedDevice = connectedDevice with { IsHiddenByGdm = true };
+            }
 
-            string profileName = FindAssignedProfile(record)?.DisplayName ?? "Perfil por mando";
+            string profileName = EffectiveProfileFor(output!, connectedDevice?.DeviceKey)
+                ?.DisplayName ?? "Perfil por mando";
+            string displayType = running && connectedDevice is not null
+                ? GetRunningVirtualGamepadTypeForDevice(connectedDevice) ??
+                    ResolveEffectiveVirtualGamepadType(output!, connectedDevice.DeviceKey)
+                : ResolveEffectiveVirtualGamepadType(output!, connectedDevice?.DeviceKey);
             output.Update(
                 record,
                 connectedDevice,
                 profileName,
                 running,
-                ResolveVirtualGamepadType(record));
+                displayType);
             _ = ApplyLedStateAsync(output);
             RefreshPowerOffSupportIfNeeded(output, connectedDevice);
             if (_isInitialized &&
@@ -2472,6 +3559,24 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 _startupAutoStartTasks.Add(StartVirtualGamepadAsync(output));
             }
 
+            if (connectedDevice is not null &&
+                !running &&
+                !output.IsStarting &&
+                _autoHiddenDeviceKeys.Contains(connectedDevice.DeviceKey))
+            {
+                // Regla: sin salida virtual activa el mando físico no debe
+                // permanecer oculto (p. ej. el inicio falló tras ocultarlo,
+                // se desactivó el ajuste o se reconectó con otra clave SDL).
+                long restoreNowMs = Environment.TickCount64;
+                if (!_lastAutoHideRestoreAttemptMs.TryGetValue(
+                        connectedDevice.DeviceKey, out long lastRestoreAttempt) ||
+                    restoreNowMs - lastRestoreAttempt >= 2000)
+                {
+                    _lastAutoHideRestoreAttemptMs[connectedDevice.DeviceKey] = restoreNowMs;
+                    _ = RestoreAutoHiddenDeviceAsync(connectedDevice);
+                }
+            }
+
             if (connectedDevice is null)
             {
                 _autoStartAttempts.Remove(record.ControllerId);
@@ -2479,8 +3584,11 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             }
         }
 
-        object? desiredSelection = _selectedVirtualGamepad is GlobalPresetViewModel
-            ? _selectedVirtualGamepad
+        // Sin selección previa (arranque) se abre «Ajuste global»; con una
+        // selección activa se respeta el mando virtual correspondiente.
+        object? desiredSelection = _selectedVirtualGamepad is GlobalPresetViewModel ||
+                (_selectedVirtualGamepad is null && GlobalPresetEditor is not null)
+            ? (_selectedVirtualGamepad ?? GlobalPresetEditor)
             : VirtualGamepads.FirstOrDefault(
                     item => item.Record.ControllerId == SelectedController?.ControllerId) ??
                 (object?)VirtualGamepads.FirstOrDefault(item => !item.IsTemporary) ??
@@ -2731,36 +3839,8 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
 
     private static bool IsSamePhysicalDevice(
         ConnectedGamepad previousDevice,
-        ConnectedGamepad currentDevice)
-    {
-        if (!string.IsNullOrWhiteSpace(previousDevice.DevicePath) &&
-            string.Equals(
-                previousDevice.DevicePath,
-                currentDevice.DevicePath,
-                StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        if (!string.IsNullOrWhiteSpace(previousDevice.SerialNumber) &&
-            !string.IsNullOrWhiteSpace(currentDevice.SerialNumber))
-        {
-            return string.Equals(
-                    previousDevice.SerialNumber,
-                    currentDevice.SerialNumber,
-                    StringComparison.Ordinal) &&
-                previousDevice.VendorId == currentDevice.VendorId &&
-                previousDevice.ProductId == currentDevice.ProductId;
-        }
-
-        return string.IsNullOrWhiteSpace(previousDevice.SerialNumber) &&
-            string.IsNullOrWhiteSpace(currentDevice.SerialNumber) &&
-            previousDevice.VendorId is not null &&
-            previousDevice.VendorId == currentDevice.VendorId &&
-            previousDevice.ProductId is not null &&
-            previousDevice.ProductId == currentDevice.ProductId &&
-            string.Equals(previousDevice.Name, currentDevice.Name, StringComparison.Ordinal);
-    }
+        ConnectedGamepad currentDevice) =>
+        previousDevice.IsSamePhysicalDeviceAs(currentDevice);
 
     private async Task StartVirtualGamepadAsync(VirtualGamepadControllerViewModel item)
     {
@@ -2868,8 +3948,9 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 return;
             }
 
-            ControllerProfile? profile = FindAssignedProfile(item.Record);
-            string virtualGamepadType = ResolveVirtualGamepadType(item.Record);
+            ControllerProfile? profile = EffectiveProfileFor(item, device.DeviceKey);
+            string virtualGamepadType = ResolveEffectiveVirtualGamepadType(
+                item, device.DeviceKey);
             await _virtualGamepadService.StartAsync(
                 device,
                 snapshot,
@@ -2974,21 +4055,49 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
     public async Task RestartVirtualGamepadsForProfileAsync(Guid profileId)
     {
         foreach (VirtualGamepadControllerViewModel item in VirtualGamepads
-                     .Where(candidate => candidate.Record.ProfileId == profileId)
+                     .Where(candidate =>
+                         candidate.Record.ProfileId == profileId ||
+                         (candidate.ConnectedDevice is { } device &&
+                          EffectiveProfileFor(candidate, device.DeviceKey)
+                              ?.ProfileId == profileId))
                      .ToArray())
         {
             await RestartVirtualGamepadIfRunningAsync(item);
         }
     }
 
-    public async Task RestartVirtualGamepadsForDefaultTypeAsync()
+    /// <summary>
+    /// Tipo de mando virtual en ejecución para el dispositivo, o null si su
+    /// salida virtual está apagada.
+    /// </summary>
+    public string? GetRunningVirtualGamepadTypeForDevice(ConnectedGamepad? device) =>
+        device is null
+            ? null
+            : _virtualGamepadService?.GetRunningVirtualGamepadType(device.DeviceKey);
+
+    /// <summary>
+    /// Tipo de mando virtual para un dispositivo físico sin perfil propio
+    /// (p. ej. el arranque rápido desde el Tester): respeta la configuración
+    /// «Automático por fabricante» del ajuste global.
+    /// </summary>
+    public string ResolveVirtualGamepadTypeForDevice(ConnectedGamepad? device)
     {
-        foreach (VirtualGamepadControllerViewModel item in VirtualGamepads
-                     .Where(candidate => FindAssignedProfile(candidate.Record) is null)
-                     .ToArray())
+        VirtualGamepadManufacturer family =
+            VirtualGamepadTypes.InferManufacturerFamily(device);
+        ControllerSettings settings = _globalPreset.Settings;
+        string configured = family switch
         {
-            await RestartVirtualGamepadIfRunningAsync(item);
+            VirtualGamepadManufacturer.Sony => settings.AutoVirtualTypeSony,
+            VirtualGamepadManufacturer.Microsoft => settings.AutoVirtualTypeMicrosoft,
+            _ => settings.AutoVirtualTypeOther
+        };
+        if (VirtualGamepadTypes.IsSupported(configured))
+        {
+            return configured;
         }
+
+        return VirtualGamepadTypes.InferFromConnectedGamepad(device) ??
+            VirtualGamepadTypes.Xbox360;
     }
 
     private async Task RestartVirtualGamepadIfRunningAsync(VirtualGamepadControllerViewModel item)
@@ -3136,9 +4245,16 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             return;
         }
 
-        ControllerProfile? profile = FindAssignedProfile(item.Record);
-        if (profile?.Combos is not { Count: > 0 })
+        ControllerProfile? profile = EffectiveProfileFor(item, device.DeviceKey);
+        string effectiveType = ResolveEffectiveVirtualGamepadType(item, device.DeviceKey);
+        bool hasCombos = profile?.Combos is { Count: > 0 };
+        ControllerProfileMapping? mapping = profile?.GetMappingsFor(effectiveType);
+        bool hasInjected = mapping is not null &&
+            (mapping.ButtonMappings.Values.Any(InjectedControlCatalog.IsInjectedButtonTarget) ||
+             mapping.AxisMappings.Values.Any(InjectedControlCatalog.IsInjectedAxisTarget));
+        if (!hasCombos && !hasInjected)
         {
+            InputInjection.ReleaseDevice(device.DeviceKey);
             return;
         }
         _lastVirtualPollReadMs[device.DeviceKey] = now;
@@ -3146,6 +4262,13 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             device.DeviceKey,
             cancellationToken);
         if (snapshot is null)
+        {
+            InputInjection.ReleaseDevice(device.DeviceKey);
+            return;
+        }
+
+        PumpInjectedControls(device, snapshot, profile, effectiveType);
+        if (!hasCombos)
         {
             return;
         }
@@ -3161,6 +4284,139 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             profile,
             evaluation,
             virtualOutputActive: false);
+    }
+
+    /// <summary>
+    /// Gestiona los destinos de remapeo de teclado/ratón: botones activos según
+    /// el estado del mando y movimiento del ratón por eje. Funciona con la
+    /// salida virtual activa o detenida.
+    /// </summary>
+    private void PumpInjectedControls(
+        ConnectedGamepad device,
+        GamepadInputSnapshot snapshot,
+        ControllerProfile? profile,
+        string effectiveType)
+    {
+        ControllerProfileMapping? mapping = profile?.GetMappingsFor(effectiveType);
+        if (mapping is null)
+        {
+            InputInjection.ReleaseDevice(device.DeviceKey);
+            return;
+        }
+
+        bool hasInjected =
+            mapping.ButtonMappings.Values.Any(InjectedControlCatalog.IsInjectedButtonTarget) ||
+            mapping.AxisMappings.Values.Any(InjectedControlCatalog.IsInjectedAxisTarget);
+        if (!hasInjected)
+        {
+            InputInjection.ReleaseDevice(device.DeviceKey);
+            return;
+        }
+
+        // Valores de eje procesados (inversión + zona muerta) para evaluar
+        // las fuentes direccionales de eje.
+        var directionalAxisValues = new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach (GamepadControlOption axisSource in GamepadControlCatalog.Axes)
+        {
+            if (axisSource.InputName is null)
+            {
+                continue;
+            }
+
+            double axisValue = snapshot.Axes
+                .FirstOrDefault(axis => axis.Name == axisSource.InputName)?.Value ?? 0d;
+            if (mapping.AxisInversions.GetValueOrDefault(axisSource.Id))
+            {
+                axisValue = axisSource.Id.Contains("Trigger", StringComparison.Ordinal)
+                    ? 1d - axisValue
+                    : -axisValue;
+            }
+
+            directionalAxisValues[axisSource.Id] = axisValue;
+        }
+        if (mapping.DeadZones.TryGetValue("leftStick", out double leftDeadZone))
+        {
+            (double deadX, double deadY) = HidMaestroGamepadMapper.ApplyDeadZone(
+                directionalAxisValues["leftX"],
+                directionalAxisValues["leftY"],
+                leftDeadZone);
+            directionalAxisValues["leftX"] = deadX;
+            directionalAxisValues["leftY"] = deadY;
+        }
+        if (mapping.DeadZones.TryGetValue("rightStick", out double rightDeadZone))
+        {
+            (double deadX, double deadY) = HidMaestroGamepadMapper.ApplyDeadZone(
+                directionalAxisValues["rightX"],
+                directionalAxisValues["rightY"],
+                rightDeadZone);
+            directionalAxisValues["rightX"] = deadX;
+            directionalAxisValues["rightY"] = deadY;
+        }
+
+        var pressed = new HashSet<string>(StringComparer.Ordinal);
+        foreach (GamepadControlOption source in GamepadControlCatalog.AllButtonSources)
+        {
+            bool sourcePressed;
+            if (GamepadControlCatalog.TryParseDirectionalAxisSource(
+                    source.Id, out string dirAxisId, out int dirSign))
+            {
+                double dirValue = directionalAxisValues.GetValueOrDefault(dirAxisId);
+                sourcePressed = dirSign > 0
+                    ? dirValue > GamepadControlCatalog.DirectionalAxisThreshold
+                    : dirValue < -GamepadControlCatalog.DirectionalAxisThreshold;
+            }
+            else
+            {
+                sourcePressed = source.InputName is not null &&
+                    snapshot.Buttons.Any(b => b.Name == source.InputName && b.IsPressed);
+            }
+            if (!sourcePressed)
+            {
+                continue;
+            }
+
+            string target = mapping.ButtonMappings.TryGetValue(source.Id, out string? mapped)
+                ? mapped
+                : source.Id;
+            string normalized = NormalizeButtonTarget(target, source.Id);
+            if (InjectedControlCatalog.IsInjectedButtonTarget(normalized))
+            {
+                pressed.Add(normalized);
+            }
+        }
+
+        InputInjection.SetButtons(device.DeviceKey, pressed);
+
+        double sensitivity = mapping.MouseMoveSensitivity > 0d
+            ? mapping.MouseMoveSensitivity
+            : 3d;
+        foreach (GamepadControlOption source in GamepadControlCatalog.Axes)
+        {
+            if (source.InputName is null)
+            {
+                continue;
+            }
+
+            string target = mapping.AxisMappings.TryGetValue(source.Id, out string? mapped)
+                ? mapped
+                : source.Id;
+            string normalized = NormalizeAxisTarget(target, source.Id);
+            if (!InjectedControlCatalog.IsInjectedAxisTarget(normalized))
+            {
+                continue;
+            }
+
+            double value = snapshot.Axes
+                .FirstOrDefault(axis => axis.Name == source.InputName)?.Value ?? 0d;
+            if (mapping.AxisInversions.GetValueOrDefault(source.Id))
+            {
+                value = source.Id.Contains("Trigger", StringComparison.Ordinal)
+                    ? 1d - value
+                    : -value;
+            }
+
+            InputInjection.SetAxis(device.DeviceKey, normalized, value, sensitivity);
+        }
     }
 
 
@@ -3184,11 +4440,18 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 $"Combo disparado. Controlador={item.Record.ControllerId}; " +
                 $"nombre=\"{combo.DisplayName}\"; accion={combo.ActionType}; " +
                 $"botones={string.Join("+", combo.Buttons)}; mando={DescribeDevice(device)}.");
+            bool hasInjectedTargets = combo.TargetButtons.Any(
+                InjectedControlCatalog.IsInjectedButtonTarget);
             if (!virtualOutputActive &&
                 combo.ActionType != ComboActionTypes.PowerOff &&
                 combo.ActionType != ComboActionTypes.StopOutput &&
                 combo.ActionType != ComboActionTypes.SwitchType &&
-                combo.ActionType != ComboActionTypes.ShowInfo)
+                combo.ActionType != ComboActionTypes.SwitchTypeTo &&
+                combo.ActionType != ComboActionTypes.SwitchManufacturer &&
+                combo.ActionType != ComboActionTypes.SwitchProfile &&
+                combo.ActionType != ComboActionTypes.RestoreProfile &&
+                combo.ActionType != ComboActionTypes.ShowInfo &&
+                !(combo.ActionType == ComboActionTypes.Buttons && hasInjectedTargets))
             {
                 continue;
             }
@@ -3211,7 +4474,22 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 continue;
             }
 
-            if (combo.ActionType == ComboActionTypes.SwitchType)
+            if (combo.ActionType == ComboActionTypes.Buttons)
+            {
+                foreach (string target in combo.TargetButtons)
+                {
+                    if (InjectedControlCatalog.IsInjectedButtonTarget(target))
+                    {
+                        InputInjection.Pulse(device.DeviceKey, target);
+                    }
+                }
+
+                continue;
+            }
+
+            if (combo.ActionType == ComboActionTypes.SwitchType ||
+                combo.ActionType == ComboActionTypes.SwitchTypeTo ||
+                combo.ActionType == ComboActionTypes.SwitchManufacturer)
             {
                 if (virtualOutputActive)
                 {
@@ -3221,6 +4499,13 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 {
                     await SwitchVirtualGamepadTypeForNextStartAsync(item, device, combo);
                 }
+                continue;
+            }
+
+            if (combo.ActionType == ComboActionTypes.SwitchProfile ||
+                combo.ActionType == ComboActionTypes.RestoreProfile)
+            {
+                ApplyProfileOverrideCombo(item, device, combo);
                 continue;
             }
 
@@ -3236,6 +4521,61 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 continue;
             }
         }
+    }
+
+    /// <summary>
+    /// Acciones de combo de perfil: «cambiar a perfil» activa un override
+    /// temporal (durante la sesión, hasta restaurar o desconectar) y
+    /// «restaurar perfil» lo elimina. No modifica el perfil asignado del mando.
+    /// </summary>
+    private void ApplyProfileOverrideCombo(
+        VirtualGamepadControllerViewModel item,
+        ConnectedGamepad device,
+        ControllerCombo combo)
+    {
+        if (combo.ActionType == ComboActionTypes.RestoreProfile)
+        {
+            _comboProfileOverrides.Remove(device.DeviceKey);
+            item.Update(
+                item.Record,
+                device,
+                EffectiveProfileFor(item, device.DeviceKey)?.DisplayName ??
+                    "Perfil por mando",
+                item.IsRunning,
+                ResolveEffectiveVirtualGamepadType(item, device.DeviceKey));
+            SyncVirtualGamepadTypeWithEffectiveProfile(item, device);
+            item.SetStatus($"Combo «{combo.DisplayName}»: se restauró el perfil asignado.");
+            WriteAutoHideDiagnostic(
+                DiagnosticLogLevel.Information,
+                $"Combo restauró perfil. Controlador={item.Record.ControllerId}; " +
+                $"mando={DescribeDevice(device)}.");
+            return;
+        }
+
+        Guid? targetId = Guid.TryParse(combo.ActionParameter, out Guid parsed)
+            ? parsed
+            : null;
+        ControllerProfile? target = targetId is { } id ? FindProfileById(id) : null;
+        if (target is null)
+        {
+            item.SetStatus($"Combo «{combo.DisplayName}»: el perfil de destino ya no existe.");
+            return;
+        }
+
+        _comboProfileOverrides[device.DeviceKey] = target.ProfileId;
+        item.Update(
+            item.Record,
+            device,
+            EffectiveProfileFor(item, device.DeviceKey)?.DisplayName ??
+                "Perfil por mando",
+            item.IsRunning,
+            ResolveEffectiveVirtualGamepadType(item, device.DeviceKey));
+        SyncVirtualGamepadTypeWithEffectiveProfile(item, device);
+        item.SetStatus($"Combo «{combo.DisplayName}»: perfil «{target.DisplayName}» activado.");
+        WriteAutoHideDiagnostic(
+            DiagnosticLogLevel.Information,
+            $"Combo cambió perfil. Controlador={item.Record.ControllerId}; " +
+            $"perfil=\"{target.DisplayName}\"; mando={DescribeDevice(device)}.");
     }
 
     /// <summary>
@@ -3259,11 +4599,14 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             StringComparison.Ordinal)
             ? $"Fabricante: {device.ManufacturerLabel}"
             : $"Fabricante: {device.ManufacturerLabel} · {device.HardwareIdLabel}";
+        string? runningVirtualType = GetRunningVirtualGamepadTypeForDevice(device);
         var lines = new List<string>
         {
             manufacturerLine,
             $"Perfil: {profile?.DisplayName ?? "Perfil por mando"}",
-            $"Tipo virtual: {VirtualGamepadTypes.DisplayName(ResolveVirtualGamepadType(item.Record))}"
+            $"Tipo virtual: {(runningVirtualType is not null
+                ? VirtualGamepadTypes.DisplayName(runningVirtualType)
+                : "apagado")}"
         };
 
         // BatteryInfoText ya incluye el transporte («Batería: 80% · USB»);
@@ -3300,7 +4643,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             return;
         }
 
-        string newType = VirtualGamepadTypes.Other(currentType);
+        string newType = ResolveComboSwitchTargetType(combo, currentType);
         WriteAutoHideDiagnostic(
             DiagnosticLogLevel.Information,
             $"Cambio de tipo por combo. Controlador={item.Record.ControllerId}; " +
@@ -3322,6 +4665,9 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 profile?.DisplayName ?? "Perfil por mando",
                 isRunning: true,
                 newType);
+            // El tipo elegido por combo manda durante la sesión: la
+            // sincronización por perfil efectivo no debe revertirlo.
+            _comboVirtualTypeOverrides[device.DeviceKey] = newType;
             NotifyVirtualOutputStateChanged();
             _notifyEvent?.Invoke(
                 NotificationEvents.VirtualTypeChanged,
@@ -3380,7 +4726,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         ControllerCombo combo)
     {
         string currentType = ResolveVirtualGamepadType(item.Record);
-        string newType = VirtualGamepadTypes.Other(currentType);
+        string newType = ResolveComboSwitchTargetType(combo, currentType);
         ControllerRecord updated = item.Record with
         {
             SettingOverrides = item.Record.SettingOverrides with
@@ -3410,6 +4756,34 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 [$"{device.Name}: {VirtualGamepadTypes.DisplayName(currentType)} → {VirtualGamepadTypes.DisplayName(newType)}",
                  $"Perfil: {item.ProfileName}"]);
         }
+    }
+
+    /// <summary>Tipo concreto pedido por la acción «switchTypeTo», si lo hay.</summary>
+    private static string? ComboTargetType(ControllerCombo combo) =>
+        combo.ActionType == ComboActionTypes.SwitchTypeTo &&
+        VirtualGamepadTypes.IsSupported(combo.ActionParameter)
+            ? VirtualGamepadTypes.Normalize(combo.ActionParameter)
+            : null;
+
+    /// <summary>
+    /// Tipo destino de una acción de cambio de tipo: «switchTypeTo» usa su
+    /// parámetro, «switchManufacturer» alterna entre los tipos configurados en
+    /// «Automático por fabricante» (Sony ↔ Xbox) y el resto sigue el ciclo.
+    /// </summary>
+    private string ResolveComboSwitchTargetType(ControllerCombo combo, string currentType)
+    {
+        if (combo.ActionType == ComboActionTypes.SwitchManufacturer)
+        {
+            bool toMicrosoft = VirtualGamepadTypes.IsSony(currentType);
+            ControllerSettings settings = _globalPreset.Settings;
+            return toMicrosoft
+                ? VirtualGamepadTypes.NormalizeConfigured(
+                    settings.AutoVirtualTypeMicrosoft, VirtualGamepadTypes.Xbox360)
+                : VirtualGamepadTypes.NormalizeConfigured(
+                    settings.AutoVirtualTypeSony, VirtualGamepadTypes.DualShock4);
+        }
+
+        return ComboTargetType(combo) ?? VirtualGamepadTypes.Other(currentType);
     }
 
     private async Task<bool> SaveRecordAsync(
@@ -3621,6 +4995,20 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         if (service is null)
         {
             item.SetStatus("El apagado de mandos no está disponible en esta sesión.");
+            return;
+        }
+
+        // Con cable el mando nunca se apaga: el apagado por software solo
+        // suspende el enlace Bluetooth y con USB el usuario espera que siga
+        // encendido (cargando o en uso alámbrico).
+        if (device.ConnectionTransport == GamepadConnectionTransport.Usb ||
+            IsChargingOrWired(device))
+        {
+            item.SetStatus($"No se puede apagar el mando ({reason}): está conectado por cable.");
+            WriteAutoHideDiagnostic(
+                DiagnosticLogLevel.Information,
+                $"Apagado rechazado: mando conectado por cable. Controlador={item.Record.ControllerId}; " +
+                $"motivo={reason}; mando={DescribeDevice(device)}.");
             return;
         }
 
@@ -3936,6 +5324,8 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             if (item is null || !EffectiveSettings(item.Record).VibrationEnabled)
             {
                 _rumbleHoldStates.Remove(deviceKey);
+                _rumbleZeroPendingMs.Remove(deviceKey);
+                _rumbleForwardSendMs.Remove(deviceKey);
                 return;
             }
 
@@ -3944,11 +5334,13 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             long now = Environment.TickCount64;
             if (low == 0 && high == 0)
             {
-                _rumbleHoldStates.Remove(deviceKey);
-                _ = _inputService.RumbleAsync(deviceKey, 0, 0, 60);
+                // No se corta al instante: se marca la parada y PulseRumbleHolds
+                // la confirma solo si no llega otro paquete de vibración.
+                _rumbleZeroPendingMs[deviceKey] = now;
                 return;
             }
 
+            _rumbleZeroPendingMs.Remove(deviceKey);
             _rumbleHoldStates[deviceKey] = new RumbleHoldState(low, high, now);
             EnsureRumbleHoldTimer();
             if (now - _lastRumbleForwardLogMs > 2000)
@@ -3959,7 +5351,121 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                     "Reenvío de vibración",
                     null);
             }
-            _ = _inputService.RumbleAsync(deviceKey, low, high, 200);
+
+            // El timer de hold ya reenvía cada 120 ms; el envío inmediato solo
+            // acelera el arranque y va limitado a la misma cadencia para no
+            // duplicar reportes (crítico en mandos físicos por Bluetooth).
+            if (now - _rumbleForwardSendMs.GetValueOrDefault(deviceKey) >= RumbleForwardMinIntervalMs)
+            {
+                _rumbleForwardSendMs[deviceKey] = now;
+                ConnectedGamepad? physicalDevice = item.ConnectedDevice;
+                if (physicalDevice is not null && ShouldUseGameInputHaptics(physicalDevice))
+                {
+                    SendGameInputHaptics(deviceKey, physicalDevice, low, high, null, null);
+                }
+                else
+                {
+                    _ = _inputService.RumbleAsync(deviceKey, low, high, 200);
+                }
+            }
+        });
+    }
+
+    // Con el reenvío de gatillos activo, los Xbox físicos se conducen por
+    // GameInput.SetRumbleState que fija los 4 motores a la vez: el rumble del
+    // cuerpo debe ir por la misma vía o pisaría los impulse de gatillo.
+    private bool ShouldUseGameInputHaptics(ConnectedGamepad device) =>
+        (_forwardTriggerEffects?.Invoke() ?? false) &&
+        device.VendorId == 0x045E &&
+        _gameInputService?.HasDevice(device.DevicePath) == true;
+
+    private void SendGameInputHaptics(
+        string deviceKey,
+        ConnectedGamepad device,
+        int? lowMotor,
+        int? highMotor,
+        float? leftTrigger,
+        float? rightTrigger)
+    {
+        if (_gameInputService?.HasDevice(device.DevicePath) != true)
+        {
+            return;
+        }
+
+        if (!_xboxHapticStates.TryGetValue(deviceKey, out XboxHapticState? state))
+        {
+            state = new XboxHapticState();
+            _xboxHapticStates[deviceKey] = state;
+        }
+
+        state.DevicePath = device.DevicePath;
+        if (lowMotor is { } low)
+        {
+            state.Low = low / 65535f;
+        }
+        if (highMotor is { } high)
+        {
+            state.High = high / 65535f;
+        }
+        if (leftTrigger is { } left)
+        {
+            state.LeftTrigger = left;
+        }
+        if (rightTrigger is { } right)
+        {
+            state.RightTrigger = right;
+        }
+
+        _gameInputService.TrySetRumble(
+            device.DevicePath,
+            state.Low,
+            state.High,
+            state.LeftTrigger,
+            state.RightTrigger);
+    }
+
+    private void OnVirtualTriggerEffect(string deviceKey, VirtualTriggerEffect effect)
+    {
+        _ = System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            VirtualGamepadControllerViewModel? item = VirtualGamepads.FirstOrDefault(
+                candidate => candidate.ConnectedDevice?.DeviceKey == deviceKey);
+            ConnectedGamepad? device = item?.ConnectedDevice;
+            if (device is null ||
+                !(_forwardTriggerEffects?.Invoke() ?? false) ||
+                !EffectiveSettings(item!.Record).VibrationEnabled)
+            {
+                return;
+            }
+
+            if (effect.LeftAdaptive is not null || effect.RightAdaptive is not null)
+            {
+                if (device.VendorId == 0x054C && _ledService is not null)
+                {
+                    if (device.DevicePath is { } adaptivePath)
+                    {
+                        _adaptiveTriggerPaths[deviceKey] = adaptivePath;
+                    }
+                    _ = _ledService.TrySetAdaptiveTriggersAsync(
+                        device,
+                        effect.LeftAdaptive,
+                        effect.RightAdaptive);
+                }
+                return;
+            }
+
+            if ((effect.LeftImpulse is not null || effect.RightImpulse is not null) &&
+                device.VendorId == 0x045E &&
+                ShouldUseGameInputHaptics(device))
+            {
+                SendGameInputHaptics(
+                    deviceKey,
+                    device,
+                    null,
+                    null,
+                    effect.LeftImpulse,
+                    effect.RightImpulse);
+            }
         });
     }
 
@@ -3993,13 +5499,58 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 candidate => candidate.ConnectedDevice?.DeviceKey == deviceKey);
             if (item is null ||
                 !EffectiveSettings(item.Record).VibrationEnabled ||
-                now - state.LastEventMs > 400)
+                now - state.LastEventMs > RumbleHoldSilenceMs)
             {
                 _rumbleHoldStates.Remove(deviceKey);
+                _rumbleZeroPendingMs.Remove(deviceKey);
+                _rumbleForwardSendMs.Remove(deviceKey);
+                if (_xboxHapticStates.Remove(deviceKey, out XboxHapticState? staleHaptics) &&
+                    staleHaptics.DevicePath is { } stalePath)
+                {
+                    _gameInputService?.TrySetRumble(stalePath, 0f, 0f, 0f, 0f);
+                }
                 continue;
             }
 
-            _ = _inputService.RumbleAsync(deviceKey, state.Low, state.High, 160);
+            if (_rumbleZeroPendingMs.TryGetValue(deviceKey, out long zeroPendingAt) &&
+                now - zeroPendingAt >= RumbleStopConfirmMs)
+            {
+                _rumbleZeroPendingMs.Remove(deviceKey);
+                _rumbleHoldStates.Remove(deviceKey);
+                _rumbleForwardSendMs.Remove(deviceKey);
+                ConnectedGamepad? zeroDevice = item?.ConnectedDevice;
+                if (zeroDevice is not null && ShouldUseGameInputHaptics(zeroDevice))
+                {
+                    SendGameInputHaptics(deviceKey, zeroDevice, 0, 0, null, null);
+                }
+                else
+                {
+                    _ = _inputService.RumbleAsync(deviceKey, 0, 0, 60);
+                }
+                continue;
+            }
+
+            if (now - _rumbleForwardSendMs.GetValueOrDefault(deviceKey) >= RumbleForwardMinIntervalMs)
+            {
+                _rumbleForwardSendMs[deviceKey] = now;
+                ConnectedGamepad? pulseDevice = item?.ConnectedDevice;
+                if (pulseDevice is not null && ShouldUseGameInputHaptics(pulseDevice))
+                {
+                    SendGameInputHaptics(
+                        deviceKey, pulseDevice, state.Low, state.High, null, null);
+                }
+                else
+                {
+                    _ = _inputService.RumbleAsync(deviceKey, state.Low, state.High, 200);
+                }
+            }
+        }
+
+        foreach (string staleKey in _rumbleZeroPendingMs.Keys
+            .Where(key => !_rumbleHoldStates.ContainsKey(key))
+            .ToArray())
+        {
+            _rumbleZeroPendingMs.Remove(staleKey);
         }
 
         if (_rumbleHoldStates.Count == 0)
@@ -4086,9 +5637,13 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             }
         }
 
+        // Los ejes analógicos tienen deriva constante en reposo; se aplica
+        // una zona muerta para que el ruido del ADC no cuente como actividad.
         for (int index = 0; index < first.Axes.Count; index++)
         {
-            if (Math.Abs(first.Axes[index].Value - second.Axes[index].Value) > 0.001)
+            double a = IdleAxisValue(first.Axes[index].Value);
+            double b = IdleAxisValue(second.Axes[index].Value);
+            if (Math.Abs(a - b) > 0.05)
             {
                 return false;
             }
@@ -4096,6 +5651,11 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
 
         return TouchpadsEqual(first.Touchpad, second.Touchpad);
     }
+
+    private const double IdleAxisDeadzone = 0.12;
+
+    private static double IdleAxisValue(double value) =>
+        Math.Abs(value) < IdleAxisDeadzone ? 0d : value;
 
     private static bool TouchpadsEqual(TouchpadState? first, TouchpadState? second)
     {
@@ -4245,15 +5805,24 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 break;
             case ControllerLedModes.VirtualOutput when item.IsRunning:
                 string? runningType = _virtualGamepadService?.GetRunningVirtualGamepadType(device.DeviceKey);
-                bool isXbox = runningType == VirtualGamepadTypes.Xbox360;
+                bool isXbox = VirtualGamepadTypes.IsXbox(runningType);
                 red = 0;
                 green = isXbox ? (byte)255 : (byte)0;
                 blue = isXbox ? (byte)0 : (byte)255;
                 break;
             case ControllerLedModes.VirtualOutput:
-                red = 200;
-                green = 200;
-                blue = 200;
+                if (ControllerLedColor.TryParse(led.VirtualOffColor, out byte offRed, out byte offGreen, out byte offBlue))
+                {
+                    red = offRed;
+                    green = offGreen;
+                    blue = offBlue;
+                }
+                else
+                {
+                    red = 200;
+                    green = 200;
+                    blue = 200;
+                }
                 break;
         }
 
@@ -4287,8 +5856,10 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
 
         if (effectScale is { } scale)
         {
-            if (settings.LedEffectColorIntensity ||
-                ledKind == SonyControllerLedKind.DualShock4)
+            // El DualSense no aplica el byte led_brightness de forma fiable
+            // (el driver de Linux nunca lo usa): el efecto debe escalar los
+            // canales RGB, igual que en el DS4.
+            if (ledKind is SonyControllerLedKind.DualShock4 or SonyControllerLedKind.DualSense)
             {
                 red = ScaleLedChannel(red, scale);
                 green = ScaleLedChannel(green, scale);
@@ -4320,7 +5891,8 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 blue,
                 brightness,
                 playerNumber,
-                forceRefresh);
+                forceRefresh,
+                effectScale is not null);
             if (result != SonyLedApplyResult.Failed)
             {
                 _lastLedWrites[device.DeviceKey] = desiredLed;
@@ -4357,37 +5929,23 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
 
     public IReadOnlyDictionary<string, bool> GetAutoHiddenDeviceExitPolicies()
     {
+        // Los mandos ocultados automáticamente por la salida virtual nunca
+        // permanecen ocultos al cerrar GDM: se restauran siempre.
         return VirtualGamepads
             .Where(item =>
-                EffectiveSettings(item.Record).AutoHidePhysicalGamepad &&
                 item.ConnectedDevice is { DevicePath: not null } device &&
                 _autoHiddenDeviceKeys.Contains(device.DeviceKey))
             .ToDictionary(
                 item => item.ConnectedDevice!.DevicePath!,
-                item => EffectiveSettings(item.Record).KeepHiddenOnExit,
+                _ => false,
                 StringComparer.OrdinalIgnoreCase);
     }
 
-    private async Task<bool> RestoreAutoHiddenDeviceAsync(ConnectedGamepad device, bool force = false)
+    private async Task<bool> RestoreAutoHiddenDeviceAsync(ConnectedGamepad device)
     {
         if (!_autoHiddenDeviceKeys.Contains(device.DeviceKey))
         {
             return true;
-        }
-
-        if (!force)
-        {
-            VirtualGamepadControllerViewModel? owner = VirtualGamepads.FirstOrDefault(
-                candidate => candidate.ConnectedDevice?.DeviceKey == device.DeviceKey);
-            if (owner is null ||
-                EffectiveSettings(owner.Record).AutoHidePhysicalGamepad != true)
-            {
-                WriteAutoHideDiagnostic(
-                DiagnosticLogLevel.Information,
-                $"El mando oculto se mantiene oculto porque el ocultamiento automático está desactivado. " +
-                $"mando={DescribeDevice(device)}.");
-                return true;
-            }
         }
 
         if (_showPhysicalDevice is null)
@@ -4398,6 +5956,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         if (await _showPhysicalDevice(device))
         {
             _autoHiddenDeviceKeys.Remove(device.DeviceKey);
+            _lastAutoHideRestoreAttemptMs.Remove(device.DeviceKey);
             _autoHiddenPresenceStates.Remove(device.DeviceKey);
             _hiddenInputUnavailableStates.Remove(device.DeviceKey);
             return true;
@@ -4588,11 +6147,18 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             return true;
         }
 
-        (ushort vendorId, ushort productId) = VirtualIdentityForType(type);
+        IReadOnlyCollection<(ushort VendorId, ushort ProductId)> identities =
+            _virtualGamepadService.GetRunningVirtualIdentities(type);
+        if (identities.Count == 0)
+        {
+            return true;
+        }
+
         int present = _allConnectedDevices.Count(connected =>
             connected.IsVirtualGamepad &&
-            connected.VendorId == vendorId &&
-            connected.ProductId == productId);
+            identities.Any(identity =>
+                connected.VendorId == identity.VendorId &&
+                connected.ProductId == identity.ProductId));
         int expected = VirtualGamepads.Count(entry =>
         {
             string? key = entry.ConnectedDevice?.DeviceKey;
@@ -4603,7 +6169,18 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                     type,
                     StringComparison.Ordinal);
         });
-        return present >= Math.Max(1, expected);
+        int sessionPresent = VirtualGamepads.Count(entry =>
+        {
+            string? key = entry.ConnectedDevice?.DeviceKey;
+            return key is not null &&
+                _virtualGamepadService.IsRunningFor(key) &&
+                string.Equals(
+                    _virtualGamepadService.GetRunningVirtualGamepadType(key),
+                    type,
+                    StringComparison.Ordinal) &&
+                _virtualGamepadService.IsVirtualDeviceConnected(key);
+        });
+        return Math.Max(present, sessionPresent) >= Math.Max(1, expected);
     }
 
     private async Task RestartVanishedVirtualGamepadAsync(
@@ -4629,6 +6206,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         {
             await service.StopAsync(device.DeviceKey, cancellationToken);
             _comboEvaluator.Reset(device.DeviceKey);
+            InputInjection.ReleaseDevice(device.DeviceKey);
             await service.StartAsync(
                 device,
                 snapshot,
@@ -4664,10 +6242,6 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         }
     }
 
-    private static (ushort VendorId, ushort ProductId) VirtualIdentityForType(string type) =>
-        string.Equals(type, VirtualGamepadTypes.DualShock4, StringComparison.Ordinal)
-            ? ((ushort)0x054C, (ushort)0x09CC)
-            : ((ushort)0x045E, (ushort)0x028E);
     private async Task UpdateBatteryAlertAsync(
         VirtualGamepadControllerViewModel item,
         ConnectedGamepad device,
@@ -4724,7 +6298,12 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         _lastBatteryLevels[device.DeviceKey] = level;
         item.SetBatteryInfo((device with { BatteryLevel = level }).BatteryInfoText);
         int threshold = BatteryAlertLevels.Normalize(settings.BatteryAlertLevel);
+        // Mientras el nivel se está analizando (0 % espurio o sin datos) no
+        // se alerta, y un mando cargando/con cable nunca dispara avisos de
+        // batería baja.
         bool active = settings.BatteryAlertEnabled &&
+            !device.BatteryPending &&
+            !IsChargingOrWired(device) &&
             level >= GamepadBatteryLevel.Empty &&
             (int)level <= threshold;
         string key = device.DeviceKey;
@@ -4733,7 +6312,14 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         {
             if (active)
             {
-                NotifyBatteryAlertRepeat(item, device, level);
+                if (!_batteryAlertNotified.Contains(key) && TryBatteryAlertReady(key))
+                {
+                    FireBatteryAlertOnce(item, device, level);
+                }
+                else if (_batteryAlertNotified.Contains(key))
+                {
+                    NotifyBatteryAlertRepeat(item, device, level);
+                }
             }
 
             return;
@@ -4742,15 +6328,21 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         _batteryAlertActive[key] = active;
         if (active)
         {
-            _batteryAlertNotifyMs[key] = Environment.TickCount64;
+            _batteryAlertSinceMs[key] = Environment.TickCount64;
+            _batteryAlertNotified.Remove(key);
             WriteAutoHideDiagnostic(
                 DiagnosticLogLevel.Information,
                 $"Alerta de batería activada ({ConnectedGamepad.BatteryLevelDisplayName(level)}). " +
                 $"Controlador={item.Record.ControllerId}; mando={DescribeDevice(device)}.");
-            ApplyBatteryNotification(item, device, level);
+            if (TryBatteryAlertReady(key))
+            {
+                FireBatteryAlertOnce(item, device, level);
+            }
         }
         else
         {
+            _batteryAlertSinceMs.Remove(key);
+            _batteryAlertNotified.Remove(key);
             WriteAutoHideDiagnostic(
                 DiagnosticLogLevel.Information,
                 $"Alerta de batería desactivada ({ConnectedGamepad.BatteryLevelDisplayName(level)}). " +
@@ -4760,6 +6352,28 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         _ = ApplyLedStateAsync(item);
         EnsureBatteryEffectTimer();
             EnsureLedGuardTimer();
+    }
+
+    // La alerta solo se dispara cuando el nivel bajo persiste durante
+    // BatteryAlertGraceMs; lecturas transitorias tras conectar se ignoran.
+    private bool TryBatteryAlertReady(string key)
+    {
+        if (!_batteryAlertSinceMs.TryGetValue(key, out long since) ||
+            Environment.TickCount64 - since < BatteryAlertGraceMs)
+        {
+            return false;
+        }
+
+        return _batteryAlertNotified.Add(key);
+    }
+
+    private void FireBatteryAlertOnce(
+        VirtualGamepadControllerViewModel item,
+        ConnectedGamepad device,
+        GamepadBatteryLevel level)
+    {
+        _batteryAlertNotifyMs[device.DeviceKey] = Environment.TickCount64;
+        ApplyBatteryNotification(item, device, level);
     }
 
     private void NotifyBatteryAlertRepeat(
@@ -4818,33 +6432,33 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
 
     private void EnsureBatteryEffectTimer()
     {
-        bool needed = VirtualGamepads.Any(item =>
+        int intervalMs = int.MaxValue;
+        foreach (VirtualGamepadControllerViewModel item in VirtualGamepads)
         {
             ConnectedGamepad? device = item.ConnectedDevice;
             if (device is null ||
                 !SonyControllerLedSupport.TryGetKind(device.VendorId, device.ProductId, out _))
             {
-                return false;
+                continue;
             }
 
             ControllerSettings settings = EffectiveSettings(item.Record);
-            if (_batteryAlertActive.GetValueOrDefault(device.DeviceKey) &&
-                settings.BatteryAlertEnabled &&
-                settings.BatteryAlertEffectEnabled)
+            bool needed =
+                (_batteryAlertActive.GetValueOrDefault(device.DeviceKey) &&
+                    settings.BatteryAlertEnabled &&
+                    settings.BatteryAlertEffectEnabled) ||
+                (IsChargingOrWired(device) &&
+                    ChargingLedEffects.Normalize(settings.ChargingLedEffect) != ChargingLedEffects.None);
+            if (needed)
             {
-                return true;
+                intervalMs = Math.Min(intervalMs, LedUpdateIntervals.Normalize(settings.LedUpdateIntervalMs));
             }
+        }
 
-            return IsChargingOrWired(device) &&
-                ChargingLedEffects.Normalize(settings.ChargingLedEffect) != ChargingLedEffects.None;
-        });
-
-        if (needed && _batteryEffectTimer is null)
+        bool neededTimer = intervalMs != int.MaxValue;
+        if (neededTimer && _batteryEffectTimer is null)
         {
-            _batteryEffectTimer = new System.Windows.Threading.DispatcherTimer
-            {
-                Interval = TimeSpan.FromMilliseconds(90)
-            };
+            _batteryEffectTimer = new System.Windows.Threading.DispatcherTimer();
             _batteryEffectTimer.Tick += (_, _) =>
             {
                 foreach (VirtualGamepadControllerViewModel item in VirtualGamepads.ToArray())
@@ -4867,9 +6481,19 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                     }
                 }
             };
-            _batteryEffectTimer.Start();
         }
-        else if (!needed && _batteryEffectTimer is not null)
+
+        if (neededTimer)
+        {
+            // El intervalo efectivo es el menor configurado entre los
+            // dispositivos con efecto activo; se actualiza en caliente.
+            _batteryEffectTimer!.Interval = TimeSpan.FromMilliseconds(intervalMs);
+            if (!_batteryEffectTimer.IsEnabled)
+            {
+                _batteryEffectTimer.Start();
+            }
+        }
+        else if (_batteryEffectTimer is not null)
         {
             _batteryEffectTimer.Stop();
             _batteryEffectTimer = null;
@@ -4993,7 +6617,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 BatterySoundEnabled = null
             },
             "ignoreExternal" => current with { IgnoreExternalColorSignals = null },
-            "keepHidden" => current with { KeepHiddenOnExit = null },
+            "ledInterval" => current with { LedUpdateIntervalMs = null },
             "profileVibration" => current with { ProfileLoadVibrationEnabled = null },
             "virtualType" => current with { VirtualGamepadType = null },
             "restartDevice" => current with { RestartPhysicalDeviceOnVirtualStart = null },
@@ -5011,6 +6635,13 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         };
         if (await SaveRecordAsync(item, record))
         {
+            if (key is "ledInterval" or "chargingEffect" ||
+                (key?.StartsWith("battery", StringComparison.Ordinal) ?? false))
+            {
+                _ = ApplyLedStateAsync(item);
+                EnsureBatteryEffectTimer();
+                EnsureLedGuardTimer();
+            }
             item.SetStatus("El ajuste volvió al valor del preset global.");
         }
     }
@@ -5039,8 +6670,6 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             "batteryColor" => current with { BatteryAlertColorEnabled = value },
             "batteryEffect" => current with { BatteryAlertEffectEnabled = value },
             "ignoreExternal" => current with { IgnoreExternalColorSignals = value },
-            "keepHidden" => current with { KeepHiddenOnExit = value },
-            "ledColorIntensity" => current with { LedEffectColorIntensity = value },
             "restartDevice" => current with { RestartPhysicalDeviceOnVirtualStart = value },
             "profileVibration" => current with { ProfileLoadVibrationEnabled = value },
             _ => current
@@ -5060,7 +6689,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             if (await SaveRecordAsync(item, record) &&
                 (key.StartsWith("battery", StringComparison.Ordinal) ||
                  key == "chargingEffect" ||
-                 key == "ledColorIntensity" ||
+                 key == "ledInterval" ||
                  key == "ignoreExternal"))
             {
                 _ = ApplyLedStateAsync(item);
@@ -5091,6 +6720,13 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
         DeviceSettingOverrides updated = key switch
         {
             "powerOff" => current with { PowerOffIdleSeconds = value as int? },
+            "virtualType" => current with
+            {
+                VirtualGamepadType = value is string type &&
+                    (VirtualGamepadTypes.IsSupported(type) || VirtualGamepadTypes.IsAuto(type))
+                    ? type
+                    : null
+            },
             "inputPoll" => current with { InputPollIntervalMs = value as int? },
             "motionInterval" => current with { MotionPollIntervalMs = value as int? },
             "batteryLevel" => current with { BatteryAlertLevel = value as int? },
@@ -5107,6 +6743,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                     ? ChargingLedEffects.Normalize(effect)
                     : null
             },
+            "ledInterval" => current with { LedUpdateIntervalMs = value as int? },
             _ => current
         };
         if (updated == current)
@@ -5123,7 +6760,8 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             };
             if (await SaveRecordAsync(item, record) &&
                 (key.StartsWith("battery", StringComparison.Ordinal) ||
-                 key == "chargingEffect"))
+                 key == "chargingEffect" ||
+                 key == "ledInterval"))
             {
                 _ = ApplyLedStateAsync(item);
                 EnsureBatteryEffectTimer();
@@ -5134,6 +6772,35 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             exception is InvalidDataException or IOException or UnauthorizedAccessException)
         {
             item.SetStatus($"No se pudo guardar el ajuste: {exception.Message}");
+            _reportError?.Invoke(item.StatusMessage, exception);
+        }
+    }
+
+    /// <summary>
+    /// Guarda las reglas «programa → perfil» propias de un mando. Se evalúan
+    /// en el sondeo de salidas: mientras el exe esté en primer plano el mando
+    /// usa ese perfil de forma temporal (con reversión automática).
+    /// </summary>
+    public async Task SaveGameProfileRulesAsync(
+        VirtualGamepadControllerViewModel item,
+        IReadOnlyList<GameProfileRule> rules)
+    {
+        try
+        {
+            ControllerRecord updated = item.Record with
+            {
+                GameProfiles = GameProfileRules.Normalize(rules),
+                UpdatedAtUtc = DateTimeOffset.UtcNow
+            };
+            if (await SaveRecordAsync(item, updated))
+            {
+                item.SetStatus("Reglas por juego guardadas.");
+            }
+        }
+        catch (Exception exception) when (
+            exception is InvalidDataException or IOException or UnauthorizedAccessException)
+        {
+            item.SetStatus($"No se pudieron guardar las reglas por juego: {exception.Message}");
             _reportError?.Invoke(item.StatusMessage, exception);
         }
     }
@@ -5347,7 +7014,7 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
     {
         string names = string.Join(
             " + ",
-            combo.Buttons.Select(id => GamepadControlCatalog.Buttons
+            combo.Buttons.Select(id => GamepadControlCatalog.AllButtonSources
                 .FirstOrDefault(option => option.Id == id)?.DisplayName ?? id));
         if (combo.RequiresHold && combo.HoldMilliseconds > 0)
         {
@@ -5377,6 +7044,288 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             ? Profiles.FirstOrDefault(profile => profile.ProfileId == profileId)
             : record.DeviceProfile;
 
+    private ControllerProfile? FindProfileById(Guid profileId) =>
+        Profiles.FirstOrDefault(profile => profile.ProfileId == profileId);
+
+    /// <summary>
+    /// Perfil efectivo en runtime: un combo «cambiar a perfil» tiene prioridad
+    /// sobre la regla de juego, que a su vez tiene prioridad sobre el perfil
+    /// asignado. Los overrides son temporales (sesión) y nunca se guardan.
+    /// </summary>
+    private ControllerProfile? EffectiveProfileFor(
+        VirtualGamepadControllerViewModel item,
+        string? deviceKey)
+    {
+        if (deviceKey is not null)
+        {
+            if (_comboProfileOverrides.TryGetValue(deviceKey, out Guid comboId) &&
+                FindProfileById(comboId) is { } comboProfile)
+            {
+                return comboProfile;
+            }
+
+            if (_gameProfileOverrides.TryGetValue(deviceKey, out Guid gameId) &&
+                FindProfileById(gameId) is { } gameProfile)
+            {
+                return gameProfile;
+            }
+        }
+
+        return FindAssignedProfile(item.Record);
+    }
+
+    /// <summary>
+    /// Recalcula qué perfil activa cada mando según el ejecutable en primer
+    /// plano. Las reglas propias del mando (record.GameProfiles) tienen
+    /// prioridad sobre las reglas del ajuste global, que aplican a todos.
+    /// Se llama una vez por ciclo de sondeo; el exe se relee como máximo cada
+    /// segundo.
+    /// </summary>
+    private void UpdateGameProfileOverrides()
+    {
+        long now = Environment.TickCount64;
+        if (now - _lastForegroundExeReadMs >= ForegroundExePollIntervalMs)
+        {
+            _lastForegroundExeReadMs = now;
+            ForegroundProcessInfo? foreground =
+                ForegroundProcessService.TryGetForegroundProcess();
+            _foregroundExeName = foreground?.ExeName;
+            _foregroundExeDetail = foreground is null
+                ? "(ninguno)"
+                : $"pid={foreground.ProcessId} exe=\"{foreground.ExeName ?? "(n/d)"}\" " +
+                  $"ruta=\"{foreground.ImagePath ?? "(n/d)"}\"";
+        }
+
+        string? exeName = _foregroundExeName;
+        // Regla global: las reglas «programa → perfil» del ajuste global se
+        // aplican a todos los mandos que no tengan regla propia para ese exe.
+        List<GameProfileRule> globalRules = Profiles
+            .Where(ControllerProfile.IsGlobalPreset)
+            .SelectMany(profile => profile.GameProfiles)
+            .ToList();
+        Guid? globalMatch = exeName is null
+            ? null
+            : globalRules
+                .Where(rule => GameProfileRules.MatchesExe(rule.ExeName, exeName))
+                .Select(rule => (Guid?)rule.ProfileId)
+                .FirstOrDefault(id => id is Guid g && FindProfileById(g) is not null);
+
+        foreach (VirtualGamepadControllerViewModel item in VirtualGamepads)
+        {
+            ConnectedGamepad? device = item.ConnectedDevice;
+            if (device is null)
+            {
+                continue;
+            }
+
+            Guid? desired = null;
+            if (exeName is not null)
+            {
+                Guid? perDevice = item.Record.GameProfiles
+                    .Where(rule => GameProfileRules.MatchesExe(rule.ExeName, exeName))
+                    .Select(rule => (Guid?)rule.ProfileId)
+                    .FirstOrDefault(id => id is Guid g && FindProfileById(g) is not null);
+                desired = perDevice ?? globalMatch;
+            }
+
+            Guid? previous = _gameProfileOverrides.TryGetValue(
+                device.DeviceKey, out Guid previousId) ? previousId : null;
+            if (desired is Guid desiredId)
+            {
+                _gameProfileOverrides[device.DeviceKey] = desiredId;
+            }
+            else
+            {
+                _gameProfileOverrides.Remove(device.DeviceKey);
+            }
+
+            if (previous != desired)
+            {
+                WriteAutoHideDiagnostic(
+                    DiagnosticLogLevel.Information,
+                    $"Perfil por juego {(desired is null ? "desactivado" : "activado")}. " +
+                    $"exe=\"{exeName ?? "(ninguno)"}\"; " +
+                    $"perfil=\"{(desired is Guid gid ? FindProfileById(gid)?.DisplayName ?? gid.ToString("D") : "(asignado)")}\"; " +
+                    $"mando={DescribeDevice(device)}.");
+                item.Update(
+                    item.Record,
+                    device,
+                    EffectiveProfileFor(item, device.DeviceKey)?.DisplayName ??
+                        "Perfil por mando",
+                    item.IsRunning,
+                    ResolveEffectiveVirtualGamepadType(item, device.DeviceKey));
+                PulseAutoProfileVibration(item, device);
+            }
+
+            SyncVirtualGamepadTypeWithEffectiveProfile(item, device);
+        }
+    }
+
+    /// <summary>
+    /// Pulso de vibración de confirmación cuando un perfil se activa (o se
+    /// revierte) por una regla automática de juego. Usa el mismo ajuste
+    /// «pulso al cargar» que el arranque de la salida virtual.
+    /// </summary>
+    private void PulseAutoProfileVibration(
+        VirtualGamepadControllerViewModel item,
+        ConnectedGamepad device)
+    {
+        if (_inputService is null ||
+            !EffectiveSettings(item.Record).ProfileLoadVibrationEnabled)
+        {
+            return;
+        }
+
+        _ = _inputService.RumbleAsync(device.DeviceKey, 50000, 50000, 250);
+    }
+
+    /// <summary>
+    /// Si el perfil efectivo (regla de juego o combo) resuelve un tipo de
+    /// mando virtual distinto del que está corriendo, reinicia la salida con
+    /// el nuevo tipo y los mappings del perfil efectivo. Se llama en cada
+    /// ciclo de sondeo; sale rápido cuando los tipos coinciden. Los fallos se
+    /// reintentan como máximo cada <see cref="TypeSyncRetryIntervalMs"/>.
+    /// </summary>
+    private void SyncVirtualGamepadTypeWithEffectiveProfile(
+        VirtualGamepadControllerViewModel item,
+        ConnectedGamepad device)
+    {
+        IVirtualGamepadService? service = _virtualGamepadService;
+        if (service is null ||
+            _inputService is null ||
+            !service.IsRunningFor(device.DeviceKey) ||
+            item.IsStarting ||
+            _comboVirtualTypeOverrides.ContainsKey(device.DeviceKey))
+        {
+            return;
+        }
+
+        string desiredType = ResolveEffectiveVirtualGamepadType(item, device.DeviceKey);
+        string? currentType = service.GetRunningVirtualGamepadType(device.DeviceKey);
+        if (currentType is null ||
+            string.Equals(currentType, desiredType, StringComparison.Ordinal))
+        {
+            _typeSyncAttempts.Remove(device.DeviceKey);
+            return;
+        }
+
+        long now = Environment.TickCount64;
+        if (_typeSyncRestartMs.TryGetValue(device.DeviceKey, out long lastRestart) &&
+            now - lastRestart < TypeSyncMinRestartIntervalMs)
+        {
+            return;
+        }
+        if (_typeSyncAttempts.TryGetValue(
+                device.DeviceKey, out (string Type, long AttemptMs) attempt) &&
+            attempt.Type == desiredType &&
+            now - attempt.AttemptMs < TypeSyncRetryIntervalMs)
+        {
+            return;
+        }
+        _typeSyncAttempts[device.DeviceKey] = (desiredType, now);
+        _typeSyncRestartMs[device.DeviceKey] = now;
+
+        _ = RestartVirtualGamepadWithEffectiveProfileAsync(
+            item, device, desiredType, currentType);
+    }
+
+    private async Task RestartVirtualGamepadWithEffectiveProfileAsync(
+        VirtualGamepadControllerViewModel item,
+        ConnectedGamepad device,
+        string newType,
+        string currentType)
+    {
+        item.SetStarting(true);
+        try
+        {
+            GamepadInputSnapshot? snapshot =
+                await _inputService!.ReadInputAsync(device.DeviceKey);
+            if (snapshot is null ||
+                item.ConnectedDevice?.DeviceKey != device.DeviceKey ||
+                !item.IsRunning)
+            {
+                return;
+            }
+
+            ControllerProfile? profile = EffectiveProfileFor(item, device.DeviceKey);
+            WriteAutoHideDiagnostic(
+                DiagnosticLogLevel.Information,
+                $"Cambio de tipo por perfil efectivo. Controlador={item.Record.ControllerId}; " +
+                $"de={currentType} a={newType}; " +
+                $"perfil=\"{profile?.DisplayName ?? "(ninguno)"}\"; mando={DescribeDevice(device)}.");
+            await _virtualGamepadService!.StopAsync(device.DeviceKey);
+            await _virtualGamepadService.StartAsync(
+                device,
+                snapshot,
+                profile?.WithMappingsFor(newType),
+                newType);
+            item.SetStatus(
+                $"Perfil «{profile?.DisplayName ?? "asignado"}»: " +
+                $"mando virtual {VirtualGamepadTypes.DisplayName(newType)} activo.");
+            item.Update(
+                item.Record,
+                device,
+                profile?.DisplayName ?? "Perfil por mando",
+                isRunning: true,
+                newType);
+            NotifyVirtualOutputStateChanged();
+            _notifyEvent?.Invoke(
+                NotificationEvents.VirtualTypeChanged,
+                "Tipo de mando virtual cambiado",
+                [$"{device.Name}: {VirtualGamepadTypes.DisplayName(currentType)} → {VirtualGamepadTypes.DisplayName(newType)}",
+                 $"Perfil: {profile?.DisplayName ?? "Perfil por mando"}"]);
+            _ = ApplyLedStateAsync(item);
+        }
+        catch (Exception exception) when (
+            exception is DllNotFoundException or
+            BadImageFormatException or
+            EntryPointNotFoundException or
+            InvalidOperationException or
+            IOException or
+            System.ComponentModel.Win32Exception or
+            UnauthorizedAccessException)
+        {
+            item.SetStatus(
+                $"No se pudo cambiar el tipo de mando virtual por el perfil: {exception.Message}");
+            WriteAutoHideDiagnostic(
+                DiagnosticLogLevel.Warning,
+                $"Fallo al cambiar el tipo por perfil efectivo. Controlador={item.Record.ControllerId}; " +
+                $"objetivo={newType}; error={exception.Message}; mando={DescribeDevice(device)}.");
+            try
+            {
+                GamepadInputSnapshot? fallbackSnapshot =
+                    await _inputService!.ReadInputAsync(device.DeviceKey);
+                if (fallbackSnapshot is null)
+                {
+                    return;
+                }
+
+                ControllerProfile? fallbackProfile =
+                    EffectiveProfileFor(item, device.DeviceKey);
+                await _virtualGamepadService!.StartAsync(
+                    device,
+                    fallbackSnapshot,
+                    fallbackProfile?.WithMappingsFor(currentType),
+                    currentType);
+                item.Update(
+                    item.Record,
+                    device,
+                    fallbackProfile?.DisplayName ?? "Perfil por mando",
+                    isRunning: true,
+                    currentType);
+                NotifyVirtualOutputStateChanged();
+                _ = ApplyLedStateAsync(item);
+            }
+            catch
+            {
+            }
+        }
+        finally
+        {
+            item.SetStarting(false);
+        }
+    }
+
     public ControllerSettings EffectiveSettings(ControllerRecord record)
     {
         if (_effectiveSettingsCache.TryGetValue(record, out EffectiveSettingsCacheEntry? cached) &&
@@ -5397,7 +7346,6 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 overrides.AutoStartVirtualGamepad ?? global.AutoStartVirtualGamepad,
             AutoHidePhysicalGamepad =
                 overrides.AutoHidePhysicalGamepad ?? global.AutoHidePhysicalGamepad,
-            KeepHiddenOnExit = overrides.KeepHiddenOnExit ?? global.KeepHiddenOnExit,
             Led = ControllerLedSettings.Normalize(overrides.Led ?? global.Led),
             PowerOffIdleSeconds =
                 overrides.PowerOffIdleSeconds ?? global.PowerOffIdleSeconds,
@@ -5420,8 +7368,8 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
                 overrides.BatteryAlertEffect ?? global.BatteryAlertEffect,
             ChargingLedEffect = ChargingLedEffects.Normalize(
                 overrides.ChargingLedEffect ?? global.ChargingLedEffect),
-            LedEffectColorIntensity =
-                overrides.LedEffectColorIntensity ?? global.LedEffectColorIntensity,
+            LedUpdateIntervalMs = LedUpdateIntervals.Normalize(
+                overrides.LedUpdateIntervalMs ?? global.LedUpdateIntervalMs),
             BatteryNotifyEnabled =
                 overrides.BatteryNotifyEnabled ?? global.BatteryNotifyEnabled,
             BatterySoundEnabled =
@@ -5667,7 +7615,10 @@ public sealed class ProfilesViewModel : INotifyPropertyChanged
             foreach (VirtualGamepadControllerViewModel item in VirtualGamepads)
             {
                 item.RefreshEffectiveSettings();
+                _ = ApplyLedStateAsync(item);
             }
+            EnsureBatteryEffectTimer();
+            EnsureLedGuardTimer();
             OnPropertyChanged(nameof(HasAutoStartVirtualGamepad));
             StatusMessage = "Ajuste global guardado.";
         }

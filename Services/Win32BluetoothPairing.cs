@@ -209,9 +209,22 @@ internal static class Win32BluetoothPairing
             try
             {
                 var device = info;
-                uint result = BluetoothEnumerateInstalledServices(
-                    radio, ref device, out uint count, IntPtr.Zero);
-                log($"Win32: BluetoothEnumerateInstalledServices → {result}, servicios={count}");
+                // pGuidServices no admite NULL de forma fiable: la API
+                // escribe los GUIDs aunque solo se pidan conteos y con
+                // buffer nulo la violación de acceso tumba el proceso.
+                var services = new Guid[32];
+                GCHandle servicesHandle = GCHandle.Alloc(services, GCHandleType.Pinned);
+                uint result;
+                try
+                {
+                    result = BluetoothEnumerateInstalledServices(
+                        radio, ref device, out uint count, servicesHandle.AddrOfPinnedObject());
+                    log($"Win32: BluetoothEnumerateInstalledServices → {result}, servicios={count}");
+                }
+                finally
+                {
+                    servicesHandle.Free();
+                }
             }
             finally
             {
@@ -360,6 +373,76 @@ internal static class Win32BluetoothPairing
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Enumeración SDP directa sobre un dispositivo ya emparejado: a
+    /// diferencia de TryAuthenticate (que exige una autenticación nueva y
+    /// falla con 259 si el vínculo ya existe), esto conecta el enlace y
+    /// obliga a Windows a instalar las funciones del dispositivo (HID).
+    /// Solo busca entre dispositivos recordados: no lanza inquiry.
+    /// </summary>
+    public static bool TryEnumerateServices(string macAddress, Action<string> log)
+    {
+        byte[]? bytes = ParseMac(macAddress);
+        if (bytes is null)
+        {
+            log($"Win32: no se pudo interpretar la dirección «{macAddress}».");
+            return false;
+        }
+
+        ulong bigEndian = 0;
+        ulong littleEndian = 0;
+        for (int i = 0; i < 6; i++)
+        {
+            bigEndian = (bigEndian << 8) | bytes[i];
+            littleEndian |= (ulong)bytes[i] << (8 * i);
+        }
+
+        var searchParams = new BLUETOOTH_DEVICE_SEARCH_PARAMS
+        {
+            dwSize = (uint)Marshal.SizeOf<BLUETOOTH_DEVICE_SEARCH_PARAMS>(),
+            fReturnAuthenticated = true,
+            fReturnRemembered = true,
+            fReturnUnknown = false,
+            fReturnConnected = true,
+            fIssueInquiry = false,
+            cTimeoutMultiplier = (byte)0,
+            hRadio = IntPtr.Zero
+        };
+
+        var info = new BLUETOOTH_DEVICE_INFO();
+        info.dwSize = (uint)Marshal.SizeOf<BLUETOOTH_DEVICE_INFO>();
+
+        IntPtr find = BluetoothFindFirstDevice(ref searchParams, ref info);
+        if (find == IntPtr.Zero || find == new IntPtr(-1))
+        {
+            log($"Win32: enumeración de servicios sin resultados (error={Marshal.GetLastWin32Error()}).");
+            return false;
+        }
+
+        try
+        {
+            do
+            {
+                if (info.Address != bigEndian && info.Address != littleEndian)
+                {
+                    continue;
+                }
+
+                log($"Win32: enumerando servicios de «{info.szName}» (recordado={info.fRemembered}, conectado={info.fConnected}).");
+                EnumerateDeviceServices(info, log);
+                return true;
+            }
+            while (BluetoothFindNextDevice(find, ref info));
+
+            log($"Win32: el dispositivo {macAddress} no aparece entre los recordados.");
+            return false;
+        }
+        finally
+        {
+            BluetoothFindDeviceClose(find);
+        }
     }
 
     /// <summary>Extrae «aa:bb:cc:dd:ee:ff» del final del id AEP de Bluetooth.</summary>

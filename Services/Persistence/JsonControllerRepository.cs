@@ -187,9 +187,6 @@ public sealed class JsonControllerRepository : IControllerRepository
             AutoHidePhysicalGamepad = settings.AutoHidePhysicalGamepad == defaults.AutoHidePhysicalGamepad
                 ? null
                 : settings.AutoHidePhysicalGamepad,
-            KeepHiddenOnExit = settings.KeepHiddenOnExit == defaults.KeepHiddenOnExit
-                ? null
-                : settings.KeepHiddenOnExit,
             Led = LedSettingsEqual(settings.Led, defaults.Led) ? null : settings.Led,
             PowerOffIdleSeconds = settings.PowerOffIdleSeconds == defaults.PowerOffIdleSeconds
                 ? null
@@ -224,9 +221,9 @@ public sealed class JsonControllerRepository : IControllerRepository
             ChargingLedEffect = settings.ChargingLedEffect == defaults.ChargingLedEffect
                 ? null
                 : ChargingLedEffects.Normalize(settings.ChargingLedEffect),
-            LedEffectColorIntensity = settings.LedEffectColorIntensity == defaults.LedEffectColorIntensity
+            LedUpdateIntervalMs = settings.LedUpdateIntervalMs == defaults.LedUpdateIntervalMs
                 ? null
-                : settings.LedEffectColorIntensity,
+                : LedUpdateIntervals.Normalize(settings.LedUpdateIntervalMs),
             BatteryNotifyEnabled = settings.BatteryNotifyEnabled == defaults.BatteryNotifyEnabled
                 ? null
                 : settings.BatteryNotifyEnabled,

@@ -137,7 +137,8 @@ public sealed class HidHideViewModel : INotifyPropertyChanged
             bool stillHidden;
             try
             {
-                stillHidden = _service.IsHiddenByGdm(item.Device.DevicePath);
+                stillHidden = _service.IsHiddenByGdm(item.Device.DevicePath) &&
+                    _service.IsPhysicalDevicePresent(item.Device.DevicePath);
             }
             catch (Exception exception) when (
                 exception is InvalidOperationException or

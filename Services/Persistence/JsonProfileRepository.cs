@@ -43,7 +43,7 @@ public sealed class JsonProfileRepository : IProfileRepository
                         $"El archivo del perfil '{entry.ProfileId}' contiene un ID diferente.");
                 }
 
-                profiles.Add(profile);
+                profiles.Add(CanonicalizeVirtualGamepadTypes(profile));
             }
 
             return profiles
@@ -253,6 +253,9 @@ public sealed class JsonProfileRepository : IProfileRepository
                 combo.Buttons.Any(string.IsNullOrWhiteSpace) ||
                 combo.TargetButtons.Any(string.IsNullOrWhiteSpace) ||
                 !ComboActionTypes.IsSupported(combo.ActionType) ||
+                (combo.ActionType == ComboActionTypes.SwitchTypeTo &&
+                 (!VirtualGamepadTypes.IsSupported(combo.ActionParameter) ||
+                  VirtualGamepadTypes.IsAuto(combo.ActionParameter))) ||
                 combo.HoldMilliseconds is < 0 or > 10000))
         {
             throw new InvalidDataException("El perfil contiene combos no válidos.");
@@ -267,6 +270,37 @@ public sealed class JsonProfileRepository : IProfileRepository
             throw new InvalidDataException(
                 "El perfil contiene configuraciones de remapeo por tipo no válidas.");
         }
+    }
+
+    private static ControllerProfile CanonicalizeVirtualGamepadTypes(ControllerProfile profile)
+    {
+        var typeMappings = new Dictionary<string, ControllerProfileMapping>(StringComparer.Ordinal);
+        bool mappingsChanged = false;
+        foreach (KeyValuePair<string, ControllerProfileMapping> pair in profile.TypeMappings)
+        {
+            string canonical = VirtualGamepadTypes.IsSupported(pair.Key)
+                ? VirtualGamepadTypes.Normalize(pair.Key)
+                : pair.Key;
+            mappingsChanged |= !string.Equals(canonical, pair.Key, StringComparison.Ordinal);
+            typeMappings[canonical] = pair.Value;
+        }
+
+        bool autoType = VirtualGamepadTypes.IsAuto(profile.VirtualGamepadType);
+        string canonicalProfileType = autoType || !VirtualGamepadTypes.IsSupported(profile.VirtualGamepadType)
+            ? profile.VirtualGamepadType
+            : VirtualGamepadTypes.Normalize(profile.VirtualGamepadType);
+        bool profileTypeChanged = !string.Equals(
+            canonicalProfileType,
+            profile.VirtualGamepadType,
+            StringComparison.Ordinal);
+
+        return mappingsChanged || profileTypeChanged
+            ? profile with
+            {
+                TypeMappings = mappingsChanged ? typeMappings : profile.TypeMappings,
+                VirtualGamepadType = canonicalProfileType
+            }
+            : profile;
     }
 
     private static bool IsValidMapping(ControllerProfileMapping mappings) =>

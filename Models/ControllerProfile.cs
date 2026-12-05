@@ -23,6 +23,18 @@ public sealed record ControllerProfile
     public Dictionary<string, ControllerProfileMapping> TypeMappings { get; init; } = [];
     public string VirtualGamepadType { get; init; } = VirtualGamepadTypes.Xbox360;
     public List<ControllerCombo> Combos { get; init; } = [];
+    /// <summary>
+    /// Reglas «programa → perfil» propias de este perfil. Solo tienen efecto
+    /// en el ajuste global: se aplican a todos los mandos cuando no hay una
+    /// regla propia del mando para ese programa. Los perfiles normales no
+    /// usan reglas: cada mando define las suyas en su configuración.
+    /// </summary>
+    public List<GameProfileRule> GameProfiles { get; init; } = [];
+    /// <summary>
+    /// Legado: nombres de ejecutable que activaban este perfil. Se migran a
+    /// <see cref="GameProfiles"/> del ajuste global al cargar; ya no se usa.
+    /// </summary>
+    public List<string> TriggerProcessNames { get; init; } = [];
     public DateTimeOffset CreatedAtUtc { get; init; }
     public DateTimeOffset UpdatedAtUtc { get; init; }
 

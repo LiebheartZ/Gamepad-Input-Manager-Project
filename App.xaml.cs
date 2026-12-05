@@ -180,22 +180,24 @@ public partial class App : System.Windows.Application
             settingsRepository,
             updatedSettings =>
             {
-                AppSettings previousSettings = Settings;
                 Settings = updatedSettings;
                 ApplyTheme(updatedSettings.Theme);
-                if (MainWindow is MainWindow window)
-                {
-                    _ = window.NotifySettingsAppliedAsync(previousSettings, updatedSettings);
-                }
             },
             logService,
             windowsStartupService);
         _settingsViewModel = settingsViewModel;
+        var gameInputExtraButtons = new GameInputExtraButtonService(
+            message => logService.Write(
+                DiagnosticLogLevel.Information,
+                "GameInput",
+                message));
+        gameInputExtraButtons.Initialize();
         var gamepadDetectionService = new Sdl2GamepadDetectionService(
             message => logService.Write(
                 DiagnosticLogLevel.Information,
                 "SDL2 mapeo",
-                message));
+                message),
+            gameInputExtraButtons);
         var controllerRepository = new JsonControllerRepository(StoragePaths);
         var profileRepository = new JsonProfileRepository(StoragePaths);
         var globalPresetRepository = new JsonGlobalPresetRepository(StoragePaths);
@@ -270,7 +272,7 @@ public partial class App : System.Windows.Application
 
         var virtualGamepadService = new HidMaestroVirtualGamepadService(
             gamepadDetectionService,
-            () => Settings.Xbox360ProfileVariant);
+            logService);
         _virtualGamepadService = virtualGamepadService;
         _ = Task.Run(() =>
         {
@@ -293,9 +295,9 @@ public partial class App : System.Windows.Application
             startupVirtualGamepad,
             hidHideService,
             e.Args.Contains("--minimized", StringComparer.OrdinalIgnoreCase),
-            () => Settings.DefaultVirtualGamepadType,
             () => Settings.DefaultProfileId,
-            globalPresetRepository);
+            globalPresetRepository,
+            gameInputExtraButtons);
         window.Closing += HandleWindowClosing;
         MainWindow = window;
         window.Show();
@@ -307,6 +309,7 @@ public partial class App : System.Windows.Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        GDM.Services.InputInjection.ReleaseAll();
         _singleInstanceCoordinator?.Dispose();
         _virtualGamepadService?.Dispose();
         _singleInstanceCoordinator = null;

@@ -44,8 +44,13 @@ public sealed class ProfileMappingRow : INotifyPropertyChanged
 
             _selectedTargetId = value;
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(SelectedTargetId)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(SelectedTargetDisplayName)));
         }
     }
+
+    public string SelectedTargetDisplayName =>
+        Targets.FirstOrDefault(t => t.Id == _selectedTargetId)?.DisplayName ??
+        InjectedControlCatalog.DisplayNameFor(_selectedTargetId);
 
     public ProfileMappingRow(
         GamepadControlOption source,

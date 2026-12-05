@@ -21,8 +21,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     private bool _startWithWindows;
     private bool _startMinimized;
     private bool _startWithWindowsAsTask;
-    private string _defaultVirtualGamepadType;
-    private string _xbox360ProfileVariant;
     private Guid? _defaultProfileId;
     private bool _showVirtualGamepadsInAllTabs;
     private string _closeButtonBehavior;
@@ -34,6 +32,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     private string _notificationMode = NotificationModes.Always;
     private double _notificationQueueIntervalSeconds = 3;
     private bool _batteryNotifyRepeatEnabled = true;
+    private bool _forwardTriggerEffects = true;
     private int _selectedCategoryIndex;
     private readonly List<NotificationEventOption> _notificationEventOptions = [];
     private bool _isBusy;
@@ -48,12 +47,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         new("Light", "Claro"),
         new("Dark", "Oscuro")
     ];
-
-    public IReadOnlyList<VirtualGamepadTypeOption> VirtualGamepadTypeOptions { get; } =
-        VirtualGamepadTypes.Options;
-
-    public IReadOnlyList<VirtualGamepadTypeOption> Xbox360VariantOptions { get; } =
-        VirtualGamepadTypes.Xbox360VariantOptions;
 
     public IReadOnlyList<ThemeOption> CloseButtonBehaviorOptions { get; } =
     [
@@ -77,7 +70,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     public IReadOnlyList<NotificationEventOption> NotificationEventOptions { get; }
 
     public IReadOnlyList<string> Categories { get; } =
-        ["General", "Interfaz", "Mandos", "Dependencias", "Acerca de", "Actualizaciones", "Debug"];
+        ["General", "Interfaz", "Dependencias", "Acerca de", "Actualizaciones", "Debug"];
 
     public ICommand SaveCommand => _saveCommand;
     public ICommand RestoreDefaultsCommand => _restoreDefaultsCommand;
@@ -110,18 +103,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     {
         get => _startWithWindowsAsTask;
         set => SetProperty(ref _startWithWindowsAsTask, value);
-    }
-
-    public string DefaultVirtualGamepadType
-    {
-        get => _defaultVirtualGamepadType;
-        set => SetProperty(ref _defaultVirtualGamepadType, value);
-    }
-
-    public string Xbox360ProfileVariant
-    {
-        get => _xbox360ProfileVariant;
-        set => SetProperty(ref _xbox360ProfileVariant, value);
     }
 
     public Guid? DefaultProfileId
@@ -200,6 +181,12 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         set => SetProperty(ref _batteryNotifyRepeatEnabled, value);
     }
 
+    public bool ForwardTriggerEffects
+    {
+        get => _forwardTriggerEffects;
+        set => SetProperty(ref _forwardTriggerEffects, value);
+    }
+
     public int SelectedCategoryIndex
     {
         get => _selectedCategoryIndex;
@@ -212,7 +199,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
 
             OnPropertyChanged(nameof(IsGeneralCategory));
             OnPropertyChanged(nameof(IsInterfaceCategory));
-            OnPropertyChanged(nameof(IsControllersCategory));
             OnPropertyChanged(nameof(IsDependenciesCategory));
             OnPropertyChanged(nameof(IsAboutCategory));
             OnPropertyChanged(nameof(IsUpdatesCategory));
@@ -222,11 +208,10 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
 
     public bool IsGeneralCategory => SelectedCategoryIndex == 0;
     public bool IsInterfaceCategory => SelectedCategoryIndex == 1;
-    public bool IsControllersCategory => SelectedCategoryIndex == 2;
-    public bool IsDependenciesCategory => SelectedCategoryIndex == 3;
-    public bool IsAboutCategory => SelectedCategoryIndex == 4;
-    public bool IsUpdatesCategory => SelectedCategoryIndex == 5;
-    public bool IsDebugCategory => SelectedCategoryIndex == 6;
+    public bool IsDependenciesCategory => SelectedCategoryIndex == 2;
+    public bool IsAboutCategory => SelectedCategoryIndex == 3;
+    public bool IsUpdatesCategory => SelectedCategoryIndex == 4;
+    public bool IsDebugCategory => SelectedCategoryIndex == 5;
 
     public bool IsBusy
     {
@@ -282,13 +267,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         _startWithWindows = settings.StartWithWindows;
         _startMinimized = settings.StartMinimized;
         _startWithWindowsAsTask = settings.StartWithWindowsAsTask;
-        _defaultVirtualGamepadType =
-            VirtualGamepadTypes.IsSupported(settings.DefaultVirtualGamepadType) ||
-            VirtualGamepadTypes.IsAuto(settings.DefaultVirtualGamepadType)
-                ? settings.DefaultVirtualGamepadType
-                : VirtualGamepadTypes.Default;
-        _xbox360ProfileVariant = VirtualGamepadTypes.NormalizeXbox360Variant(
-            settings.Xbox360ProfileVariant);
         _defaultProfileId = settings.DefaultProfileId;
         _showVirtualGamepadsInAllTabs = settings.ShowVirtualGamepadsInAllTabs;
         _closeButtonBehavior = CloseButtonBehaviors.Normalize(settings.CloseButtonBehavior);
@@ -303,6 +281,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                 ? Math.Clamp(settings.NotificationQueueIntervalSeconds, 1, 60)
                 : 3;
         _batteryNotifyRepeatEnabled = settings.BatteryNotifyRepeatEnabled;
+        _forwardTriggerEffects = settings.ForwardTriggerEffects;
         _notificationEventOptions = NotificationEvents.All
             .Select(definition => new NotificationEventOption(
                 definition.Id,
@@ -483,12 +462,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             StartWithWindows = StartWithWindows,
             StartMinimized = StartMinimized,
             StartWithWindowsAsTask = StartWithWindowsAsTask,
-            DefaultVirtualGamepadType =
-                VirtualGamepadTypes.IsSupported(DefaultVirtualGamepadType) ||
-                VirtualGamepadTypes.IsAuto(DefaultVirtualGamepadType)
-                    ? DefaultVirtualGamepadType
-                    : VirtualGamepadTypes.Default,
-            Xbox360ProfileVariant = VirtualGamepadTypes.NormalizeXbox360Variant(Xbox360ProfileVariant),
             DefaultProfileId = DefaultProfileId == Guid.Empty ? null : DefaultProfileId,
             ShowVirtualGamepadsInAllTabs = ShowVirtualGamepadsInAllTabs,
             CloseButtonBehavior = CloseButtonBehaviors.Normalize(CloseButtonBehavior),
@@ -502,7 +475,8 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                 double.IsFinite(NotificationQueueIntervalSeconds)
                     ? Math.Clamp(NotificationQueueIntervalSeconds, 1, 60)
                     : 3,
-            BatteryNotifyRepeatEnabled = BatteryNotifyRepeatEnabled
+            BatteryNotifyRepeatEnabled = BatteryNotifyRepeatEnabled,
+            ForwardTriggerEffects = ForwardTriggerEffects
         },
         "Se guardaron los ajustes.",
         "Ajustes guardados");
@@ -553,8 +527,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             StartWithWindows = settings.StartWithWindows;
             StartMinimized = settings.StartMinimized;
             StartWithWindowsAsTask = settings.StartWithWindowsAsTask;
-            DefaultVirtualGamepadType = settings.DefaultVirtualGamepadType;
-            Xbox360ProfileVariant = settings.Xbox360ProfileVariant;
             DefaultProfileId = settings.DefaultProfileId;
             ShowVirtualGamepadsInAllTabs = settings.ShowVirtualGamepadsInAllTabs;
             CloseButtonBehavior = settings.CloseButtonBehavior;
@@ -569,6 +541,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                     ? Math.Clamp(settings.NotificationQueueIntervalSeconds, 1, 60)
                     : 3;
             BatteryNotifyRepeatEnabled = settings.BatteryNotifyRepeatEnabled;
+            ForwardTriggerEffects = settings.ForwardTriggerEffects;
             RefreshNotificationEventOptions();
             _applySettings(settings);
             StatusTitle = successTitle;

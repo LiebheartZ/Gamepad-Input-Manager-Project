@@ -19,7 +19,7 @@ public static class BluetoothPairHelper
     private const string ResultFilePrefix = "pair-result-";
     private const string ResultFileSuffix = ".txt";
 
-    public sealed record PairRequest(string DeviceId, string RequestId);
+    public sealed record PairRequest(string DeviceId, string RequestId, string? Action = null, string? MacAddress = null);
 
     public static string WorkDirectory => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -111,12 +111,14 @@ public static class BluetoothPairHelper
             }
 
             requestId = request.RequestId;
-            HelperLog($"Petición recibida: device={request.DeviceId}");
+            HelperLog($"Petición recibida: device={request.DeviceId}, acción={request.Action ?? "pair"}");
 
             string status;
             try
             {
-                status = await PerformPairAsync(request.DeviceId).ConfigureAwait(false);
+                status = string.Equals(request.Action, "connect", StringComparison.OrdinalIgnoreCase)
+                    ? await PerformConnectAsync(request).ConfigureAwait(false)
+                    : await PerformPairAsync(request.DeviceId).ConfigureAwait(false);
             }
             catch (Exception exception)
             {
@@ -149,6 +151,30 @@ public static class BluetoothPairHelper
 
             return 1;
         }
+    }
+
+    /// <summary>
+    /// Cuerpo del modo «connect»: fuerza la enumeración SDP de servicios del
+    /// dispositivo ya emparejado para que Windows instale sus funciones
+    /// (HID). Se ejecuta en este proceso separado porque la API nativa de
+    /// bthprops puede fallar a nivel de acceso; si crashea, solo muere el
+    /// helper y GDM sobrevive para reintentar o informar.
+    /// </summary>
+    private static async Task<string> PerformConnectAsync(PairRequest request)
+    {
+        string? mac = request.MacAddress ?? Win32BluetoothPairing.MacFromDeviceId(request.DeviceId);
+        if (string.IsNullOrWhiteSpace(mac))
+        {
+            HelperLog("Connect sin dirección MAC; no se puede enumerar servicios.");
+            return nameof(BluetoothConnectResult.Failed);
+        }
+
+        HelperLog($"Enumerando servicios SDP de {mac}…");
+        return await Task.Run(() =>
+                Win32BluetoothPairing.TryEnumerateServices(mac, HelperLog)
+                    ? nameof(BluetoothConnectResult.Connected)
+                    : nameof(BluetoothConnectResult.Failed))
+            .ConfigureAwait(false);
     }
 
     private static async Task<string> PerformPairAsync(string deviceId)

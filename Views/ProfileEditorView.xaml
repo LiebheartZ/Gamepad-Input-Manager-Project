@@ -21,6 +21,12 @@
             <Button MinWidth="100"
                     Margin="0,0,8,8"
                     Padding="12,7"
+                    ToolTip="Aplica los cambios al perfil seleccionado y reinicia la salida virtual para que entren en vigor."
+                    Command="{Binding SaveCommand}"
+                    Content="Aplicar" />
+            <Button MinWidth="100"
+                    Margin="0,0,8,8"
+                    Padding="12,7"
                     Visibility="{Binding IsNotEditingDeviceProfile, Converter={StaticResource BoolToVisibility}}"
                     Command="{Binding DuplicateCommand}"
                     Content="Duplicar" />
@@ -71,27 +77,79 @@
                  TextWrapping="Wrap"
                  VerticalScrollBarVisibility="Auto"
                  Text="{Binding DraftDescription, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-        <TextBlock Margin="0,12,0,5"
-                   FontSize="12"
-                   Foreground="{DynamicResource SecondaryTextBrush}"
-                   Text="Tipo de mando virtual" />
-        <ComboBox Width="220"
-                  HorizontalAlignment="Left"
-                  ItemsSource="{Binding VirtualGamepadTypeOptions}"
-                  DisplayMemberPath="DisplayName"
-                  SelectedValuePath="Id"
-                  SelectedValue="{Binding DraftVirtualGamepadType, Mode=TwoWay}" />
+        <StackPanel Visibility="{Binding ShowGameProfileRulesSection, Converter={StaticResource BoolToVisibility}}">
+            <TextBlock Margin="0,12,0,5"
+                       FontSize="12"
+                       Foreground="{DynamicResource SecondaryTextBrush}"
+                       Text="Perfiles por juego (todos los mandos)" />
+            <TextBlock Margin="0,0,0,6"
+                       FontSize="11"
+                       Foreground="{DynamicResource SecondaryTextBrush}"
+                       Text="Mientras el programa indicado esté en primer plano, los mandos que no tengan una regla propia usarán el perfil elegido de forma temporal y volverán al suyo al salir."
+                       TextWrapping="Wrap" />
+            <ItemsControl ItemsSource="{Binding GameProfileRuleDraft}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel Orientation="Horizontal"
+                                    Margin="0,0,0,6">
+                            <TextBox Width="170"
+                                     Padding="6,4"
+                                     VerticalContentAlignment="Center"
+                                     Text="{Binding ExeName, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                                     ToolTip="Nombre del ejecutable, p. ej. forzahorizon5.exe" />
+                            <Button Margin="4,0,0,0"
+                                    Padding="6,2"
+                                    FontSize="10"
+                                    Content="…"
+                                    Click="PickGameRuleExe_Click"
+                                    ToolTip="Buscar el archivo .exe" />
+                            <TextBlock Margin="10,0"
+                                       VerticalAlignment="Center"
+                                       Text="→" />
+                            <ComboBox Width="200"
+                                      HorizontalAlignment="Left"
+                                      ItemsSource="{Binding ProfileOptions}"
+                                      DisplayMemberPath="DisplayName"
+                                      SelectedValuePath="Id"
+                                      SelectedValue="{Binding ProfileId, Mode=TwoWay}" />
+                            <Button Margin="8,0,0,0"
+                                    Padding="8,2"
+                                    FontSize="10"
+                                    Content="Quitar"
+                                    Command="{Binding RemoveCommand}" />
+                        </StackPanel>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <Button HorizontalAlignment="Left"
+                    Padding="10,4"
+                    Click="AddGameProfileRule_Click"
+                    ToolTip="Añadir una regla programa → perfil">
+                <TextBlock Text="Añadir regla…" />
+            </Button>
+        </StackPanel>
+        <StackPanel Visibility="{Binding IsNotEditingDeviceProfile, Converter={StaticResource BoolToVisibility}}">
+            <TextBlock Margin="0,12,0,5"
+                       FontSize="12"
+                       Foreground="{DynamicResource SecondaryTextBrush}"
+                       Text="Tipo de mando virtual" />
+            <ComboBox Width="220"
+                      HorizontalAlignment="Left"
+                      ItemsSource="{Binding VirtualGamepadTypeOptions}"
+                      DisplayMemberPath="DisplayName"
+                      SelectedValuePath="Id"
+                      SelectedValue="{Binding DraftProfileVirtualGamepadType, Mode=TwoWay}" />
+            <TextBlock Margin="0,6,0,0"
+                       FontSize="11"
+                       Foreground="{DynamicResource SecondaryTextBrush}"
+                       Text="«Automático» elige el tipo según el fabricante del mando físico (Ajuste global → Mando virtual). Cambiar el tipo reinicia las salidas virtuales que usen este perfil."
+                       TextWrapping="Wrap" />
+        </StackPanel>
         <TextBlock Margin="0,6,0,0"
                    FontSize="11"
                    Foreground="{DynamicResource SecondaryTextBrush}"
                    Visibility="{Binding IsEditingDeviceProfile, Converter={StaticResource BoolToVisibility}}"
-                   Text="Valor inicial según el fabricante del mando; puedes cambiarlo y se guarda en la configuración de este mando."
-                   TextWrapping="Wrap" />
-        <TextBlock Margin="0,6,0,0"
-                   FontSize="11"
-                   Foreground="{DynamicResource SecondaryTextBrush}"
-                   Visibility="{Binding IsNotEditingDeviceProfile, Converter={StaticResource BoolToVisibility}}"
-                   Text="Cambiar el tipo reinicia las salidas virtuales que usen este perfil. El remapeo, las inversiones y las zonas muertas se guardan por separado para cada tipo."
+                   Text="El tipo de mando virtual de este mando se cambia desde la pestaña «Mando virtual»; aquí solo se edita el remapeo por tipo."
                    TextWrapping="Wrap" />
         <Expander Margin="0,14,0,0">
             <Expander.Header>
@@ -99,6 +157,18 @@
                            Text="{Binding DraftVirtualGamepadTypeName, StringFormat='Remapeo para {0}'}" />
             </Expander.Header>
             <StackPanel Margin="0,8,0,0">
+                <StackPanel Visibility="{Binding ShowRemapTypeSelector, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock FontSize="12"
+                               Foreground="{DynamicResource SecondaryTextBrush}"
+                               Text="Tipo de remapeo" />
+                    <ComboBox Width="220"
+                              HorizontalAlignment="Left"
+                              Margin="0,4,0,10"
+                              ItemsSource="{Binding RemapTypeOptions}"
+                              DisplayMemberPath="DisplayName"
+                              SelectedValuePath="Id"
+                              SelectedValue="{Binding DraftVirtualGamepadType, Mode=TwoWay}" />
+                </StackPanel>
                 <TextBlock Margin="0,0,0,10"
                            Foreground="{DynamicResource SecondaryTextBrush}"
                            Text="Estas opciones se guardan por separado para cada tipo de mando virtual. Los cambios solo afectan la salida del mando virtual; los controles no remapeados conservan su asignación estándar y varios controles físicos pueden compartir un destino."
@@ -117,11 +187,13 @@
                                 </Grid.ColumnDefinitions>
                                 <TextBlock VerticalAlignment="Center"
                                            Text="{Binding SourceDisplayName}" />
-                                <ComboBox Grid.Column="2"
-                                          ItemsSource="{Binding Targets}"
-                                          DisplayMemberPath="DisplayName"
-                                          SelectedValuePath="Id"
-                                          SelectedValue="{Binding SelectedTargetId, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                <Button Grid.Column="2"
+                                        HorizontalContentAlignment="Left"
+                                        Padding="8,4"
+                                        Click="PickButtonTarget_Click"
+                                        ToolTip="Abrir selector de destino (mando, teclado, ratón)">
+                                    <TextBlock Text="{Binding SelectedTargetDisplayName}" />
+                                </Button>
                             </Grid>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
@@ -167,6 +239,26 @@
                                VerticalAlignment="Center"
                                Text="{Binding RightStickDeadZone, StringFormat={}{0:P0}}" />
                 </Grid>
+                <Grid Margin="0,2">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="150" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="55" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock VerticalAlignment="Center"
+                               Text="Velocidad ratón"
+                               ToolTip="Sensibilidad del movimiento del ratón inyectado (ejes → puntero)" />
+                    <Slider Grid.Column="1"
+                            Minimum="0.5"
+                            Maximum="15"
+                            TickFrequency="0.5"
+                            IsSnapToTickEnabled="True"
+                            Value="{Binding MouseMoveSensitivity, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Grid.Column="2"
+                               HorizontalAlignment="Right"
+                               VerticalAlignment="Center"
+                               Text="{Binding MouseMoveSensitivity, StringFormat={}{0:0.0}}" />
+                </Grid>
                 <TextBlock Margin="0,12,0,6"
                            FontWeight="SemiBold"
                            Text="Ejes y gatillos" />
@@ -182,11 +274,13 @@
                                 </Grid.ColumnDefinitions>
                                 <TextBlock VerticalAlignment="Center"
                                            Text="{Binding SourceDisplayName}" />
-                                <ComboBox Grid.Column="2"
-                                          ItemsSource="{Binding Targets}"
-                                          DisplayMemberPath="DisplayName"
-                                          SelectedValuePath="Id"
-                                          SelectedValue="{Binding SelectedTargetId, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                <Button Grid.Column="2"
+                                        HorizontalContentAlignment="Left"
+                                        Padding="8,4"
+                                        Click="PickAxisTarget_Click"
+                                        ToolTip="Abrir selector de destino (eje de mando o movimiento del ratón)">
+                                    <TextBlock Text="{Binding SelectedTargetDisplayName}" />
+                                </Button>
                                 <CheckBox Grid.Column="3"
                                           Margin="8,0,0,0"
                                           VerticalAlignment="Center"
@@ -270,31 +364,48 @@
                                     <TextBlock Margin="0,10,0,4"
                                                FontWeight="SemiBold"
                                                Text="Acción" />
-                                    <ComboBox Width="320"
-                                              HorizontalAlignment="Left"
-                                              ItemsSource="{Binding ActionOptions}"
-                                              DisplayMemberPath="DisplayName"
-                                              SelectedValuePath="Id"
-                                              SelectedValue="{Binding ActionType, Mode=TwoWay}" />
+                                    <Button Width="320"
+                                            HorizontalAlignment="Left"
+                                            HorizontalContentAlignment="Left"
+                                            Padding="8,4"
+                                            Click="PickComboAction_Click"
+                                            ToolTip="Abrir selector de acción">
+                                        <TextBlock Text="{Binding ActionTypeDisplay}" />
+                                    </Button>
+                                    <StackPanel Orientation="Horizontal"
+                                                Margin="0,8,0,0"
+                                                Visibility="{Binding UsesTypeParameter, Converter={StaticResource BoolToVisibility}}">
+                                        <TextBlock VerticalAlignment="Center"
+                                                   Margin="0,0,8,0"
+                                                   Text="Tipo de mando virtual:" />
+                                        <ComboBox Width="220"
+                                                  ItemsSource="{Binding TypeParameterOptions}"
+                                                  DisplayMemberPath="DisplayName"
+                                                  SelectedValuePath="Id"
+                                                  SelectedValue="{Binding ActionParameter, Mode=TwoWay}" />
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal"
+                                                Margin="0,8,0,0"
+                                                Visibility="{Binding UsesProfileParameter, Converter={StaticResource BoolToVisibility}}">
+                                        <TextBlock VerticalAlignment="Center"
+                                                   Margin="0,0,8,0"
+                                                   Text="Perfil de remapeo:" />
+                                        <ComboBox Width="220"
+                                                  ItemsSource="{Binding ProfileParameterOptions}"
+                                                  DisplayMemberPath="DisplayName"
+                                                  SelectedValuePath="Id"
+                                                  SelectedValue="{Binding ActionParameter, Mode=TwoWay}" />
+                                    </StackPanel>
                                     <StackPanel Visibility="{Binding UsesTargetButtons, Converter={StaticResource BoolToVisibility}}">
                                         <TextBlock Margin="0,10,0,4"
                                                    FontWeight="SemiBold"
-                                                   Text="Botones que pulsa en el mando virtual" />
-                                        <ItemsControl ItemsSource="{Binding TargetButtons}">
-                                            <ItemsControl.ItemsPanel>
-                                                <ItemsPanelTemplate>
-                                                    <WrapPanel />
-                                                </ItemsPanelTemplate>
-                                            </ItemsControl.ItemsPanel>
-                                            <ItemsControl.ItemTemplate>
-                                                <DataTemplate>
-                                                    <CheckBox Margin="0,0,12,4"
-                                                              FontSize="12"
-                                                              Content="{Binding DisplayName}"
-                                                              IsChecked="{Binding IsSelected, Mode=TwoWay}" />
-                                                </DataTemplate>
-                                            </ItemsControl.ItemTemplate>
-                                        </ItemsControl>
+                                                   Text="Controles que se activan" />
+                                        <Button HorizontalAlignment="Left"
+                                                Padding="10,4"
+                                                Click="PickComboTargets_Click"
+                                                ToolTip="Abrir selector de controles (mando virtual, teclado, ratón)">
+                                            <TextBlock Text="{Binding TargetButtonsSummary}" />
+                                        </Button>
                                     </StackPanel>
                                 </StackPanel>
                             </Border>

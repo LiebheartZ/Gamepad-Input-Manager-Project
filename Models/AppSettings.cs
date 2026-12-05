@@ -13,8 +13,6 @@ public sealed record AppSettings
     public bool StartWithWindows { get; init; }
     public bool StartMinimized { get; init; }
     public bool StartWithWindowsAsTask { get; init; }
-    public string DefaultVirtualGamepadType { get; init; } = VirtualGamepadTypes.Xbox360;
-    public string Xbox360ProfileVariant { get; init; } = VirtualGamepadTypes.Xbox360VariantDefault;
     public Guid? DefaultProfileId { get; init; }
     public bool ShowVirtualGamepadsInAllTabs { get; init; }
     public int VirtualInputPollIntervalMs { get; init; } = 8;
@@ -27,6 +25,7 @@ public sealed record AppSettings
     public bool BluetoothAutoConnect { get; init; }
     public bool BluetoothAutoPairLoop { get; init; }
     public bool BluetoothShowAllDevices { get; init; }
+    public bool ForwardTriggerEffects { get; init; } = true;
     public List<string> BluetoothAutoConnectExcluded { get; init; } = [];
     public double WindowWidth { get; init; } = 800;
     public double WindowHeight { get; init; } = 600;

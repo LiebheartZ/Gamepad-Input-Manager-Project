@@ -402,7 +402,8 @@
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="0,0,0,2"
                                 Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center"
+                            <ContentPresenter x:Name="HeaderPresenter"
+                                              HorizontalAlignment="Center"
                                               VerticalAlignment="Center"
                                               RecognizesAccessKey="True"
                                               ContentSource="Header"
@@ -413,8 +414,13 @@
                                 <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
                                 <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
                             </Trigger>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
+                            <!-- IsMouseOver del TabItem también se activa sobre
+                                 el contenido de la pestaña; el hover se limita
+                                 al borde del encabezado vía SourceName. -->
+                            <Trigger SourceName="TabItemBorder" Property="IsMouseOver" Value="True">
+                                <Setter TargetName="HeaderPresenter"
+                                        Property="TextElement.Foreground"
+                                        Value="{DynamicResource PrimaryTextBrush}" />
                                 <Setter TargetName="TabItemBorder"
                                         Property="Background"
                                         Value="{DynamicResource PanelRaisedBrush}" />
@@ -521,16 +527,16 @@
                 </Trigger>
                 <MultiDataTrigger>
                     <MultiDataTrigger.Conditions>
-                        <Condition Binding="{Binding CurrentSection}" Value="Inicio" />
-                        <Condition Binding="{Binding RelativeSource={RelativeSource Self}, Path=Tag}" Value="Inicio" />
+                        <Condition Binding="{Binding CurrentSection}" Value="Mandos" />
+                        <Condition Binding="{Binding RelativeSource={RelativeSource Self}, Path=Tag}" Value="Mandos" />
                     </MultiDataTrigger.Conditions>
                     <Setter Property="Background" Value="{DynamicResource WindowBrush}" />
                     <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
                 </MultiDataTrigger>
                 <MultiDataTrigger>
                     <MultiDataTrigger.Conditions>
-                        <Condition Binding="{Binding CurrentSection}" Value="Mandos" />
-                        <Condition Binding="{Binding RelativeSource={RelativeSource Self}, Path=Tag}" Value="Mandos" />
+                        <Condition Binding="{Binding CurrentSection}" Value="Bluetooth" />
+                        <Condition Binding="{Binding RelativeSource={RelativeSource Self}, Path=Tag}" Value="Bluetooth" />
                     </MultiDataTrigger.Conditions>
                     <Setter Property="Background" Value="{DynamicResource WindowBrush}" />
                     <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />

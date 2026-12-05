@@ -39,6 +39,11 @@ public sealed record ControllerListItem(
     public bool CanSave =>
         ConnectedDevice is { IsHiddenByGdm: false, IsVirtualGamepad: false } && SavedRecord is null;
     public bool CanRemoveSaved => SavedRecord is not null;
+    /// <summary>DeviceKey del mando físico del que cuelga este mando virtual.</summary>
+    public string? ParentDeviceKey { get; init; }
+    public bool IsTreeChild => ParentDeviceKey is not null;
+    /// <summary>Último hijo de su padre en el árbol: la línea vertical termina en el tick.</summary>
+    public bool IsLastTreeChild { get; init; }
 
     private static string GetSavedHardwareIdLabel(ControllerRecord record)
     {

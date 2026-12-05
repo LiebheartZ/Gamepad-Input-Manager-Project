@@ -66,6 +66,9 @@ public sealed class BluetoothViewModel : INotifyPropertyChanged
         UnpairCommand = new AsyncParameterCommand(
             parameter => parameter is BluetoothDeviceItem item ? UnpairAsync(item) : Task.CompletedTask,
             parameter => parameter is BluetoothDeviceItem { IsBusy: false });
+        ConnectCommand = new AsyncParameterCommand(
+            parameter => parameter is BluetoothDeviceItem item ? ConnectAsync(item) : Task.CompletedTask,
+            parameter => parameter is BluetoothDeviceItem { IsBusy: false, IsPaired: true });
     }
 
     public ObservableCollection<BluetoothDeviceItem> Devices { get; } = [];
@@ -74,6 +77,7 @@ public sealed class BluetoothViewModel : INotifyPropertyChanged
     public ICommand OpenWindowsSettingsCommand { get; }
     public ICommand PairCommand { get; }
     public ICommand UnpairCommand { get; }
+    public ICommand ConnectCommand { get; }
 
     public bool IsBluetoothAvailable
     {
@@ -215,7 +219,7 @@ public sealed class BluetoothViewModel : INotifyPropertyChanged
 
     private BluetoothDeviceItem CreateItem(BluetoothDeviceInfo info)
     {
-        var item = new BluetoothDeviceItem(info, PairCommand, UnpairCommand)
+        var item = new BluetoothDeviceItem(info, PairCommand, UnpairCommand, ConnectCommand)
         {
             AutoConnectBlocked = _service.IsAutoPairExcluded(info.Address, info.Id)
         };
@@ -481,6 +485,11 @@ public sealed class BluetoothViewModel : INotifyPropertyChanged
             {
                 _unpairedPending.Remove(item.Id);
                 _notify(NotificationEvents.DevicePaired, "Mando emparejado", $"«{item.Name}» se emparejó por Bluetooth.");
+                // El emparejamiento por la vía WinRT no ejecuta la
+                // enumeración de servicios: sin ella el mando queda
+                // «emparejado» pero Windows nunca instala la función HID.
+                // Se fuerza la conexión en segundo plano para completarla.
+                _ = EnsureConnectedAfterPairAsync(item);
             }
         }
         finally
@@ -489,6 +498,50 @@ public sealed class BluetoothViewModel : INotifyPropertyChanged
         }
 
         return result;
+    }
+
+    private async Task ConnectAsync(BluetoothDeviceItem item)
+    {
+        item.IsBusy = true;
+        StatusMessage = $"Conectando «{item.Name}»…";
+        try
+        {
+            BluetoothConnectResult result = await _service.ConnectAsync(item.Id);
+            StatusMessage = result switch
+            {
+                BluetoothConnectResult.Connected =>
+                    $"«{item.Name}» conectado. Si no aparece en Mandos, pulsa «Buscar dispositivos» o reinicia el mando.",
+                BluetoothConnectResult.NotPaired => $"«{item.Name}» no está emparejado.",
+                BluetoothConnectResult.NotFound => $"«{item.Name}» ya no está disponible.",
+                _ => $"No se pudo conectar «{item.Name}». Apaga y enciende el mando e inténtalo de nuevo."
+            };
+        }
+        finally
+        {
+            item.IsBusy = false;
+        }
+    }
+
+    private async Task EnsureConnectedAfterPairAsync(BluetoothDeviceItem item)
+    {
+        try
+        {
+            // Margen para que el mando termine su secuencia de emparejamiento:
+            // los DS4/mandos clásicos se desconectan unos segundos tras el
+            // par y una conexión inmediata puede llegar a destiempo.
+            await Task.Delay(TimeSpan.FromSeconds(3));
+            BluetoothConnectResult result = await _service.ConnectAsync(item.Id);
+            _log($"Auto-conexión tras emparejar «{item.Name}»: {result}");
+            if (result == BluetoothConnectResult.Connected)
+            {
+                _dispatcher.BeginInvoke(() =>
+                    StatusMessage = $"«{item.Name}» emparejado y conectado.");
+            }
+        }
+        catch (Exception exception)
+        {
+            _log($"Auto-conexión tras emparejar «{item.Name}» falló: {exception.Message}");
+        }
     }
 
     private async Task UnpairAsync(BluetoothDeviceItem item)

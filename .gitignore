@@ -5,6 +5,7 @@ obj/
 
 # Carpeta de trabajo local (prototipos, notas, backups)
 Otros/
+Prototipos/
 
 # Visual Studio / Rider
 .vs/

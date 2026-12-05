@@ -54,20 +54,6 @@ public sealed class JsonAppSettingsRepository : IAppSettingsRepository
                 "El tema de la aplicación debe ser System, Light o Dark.");
         }
 
-        if (!VirtualGamepadTypes.IsSupported(settings.DefaultVirtualGamepadType) &&
-            !VirtualGamepadTypes.IsAuto(settings.DefaultVirtualGamepadType))
-        {
-            throw new InvalidDataException(
-                "El tipo de mando virtual predeterminado no es compatible.");
-        }
-
-        if (VirtualGamepadTypes.NormalizeXbox360Variant(settings.Xbox360ProfileVariant) !=
-            settings.Xbox360ProfileVariant)
-        {
-            throw new InvalidDataException(
-                "La variante de perfil Xbox 360 no es compatible.");
-        }
-
         if (!UpdateChannels.IsSupported(settings.UpdateChannel))
         {
             throw new InvalidDataException(

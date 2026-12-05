@@ -65,6 +65,7 @@ public sealed class BluetoothDeviceService : IDisposable
     private static readonly Guid HidOverGattServiceUuid =
         new("00001812-0000-1000-8000-00805f9b34fb");
     private static readonly TimeSpan ServiceProbeRetryDelay = TimeSpan.FromSeconds(90);
+    private static readonly TimeSpan ServiceProbeMaxRetryDelay = TimeSpan.FromMinutes(30);
 
     private static readonly string[] GamepadNameHints =
     [
@@ -91,8 +92,17 @@ public sealed class BluetoothDeviceService : IDisposable
     // Mandos confirmados por señales de protocolo (CoD/Appearance/GATT):
     // su nombre no coincide con las pistas pero el dispositivo sí lo es.
     private readonly HashSet<string> _serviceConfirmedGamepads = new(StringComparer.OrdinalIgnoreCase);
+    // IDs reportados por el DeviceWatcher en esta sesión: el watcher solo
+    // emite Added/Updated para dispositivos presentes o anunciando, así que
+    // es la señal fiable de «presente» para AEPs no emparejados. La
+    // enumeración FindAllAsync también devuelve AEPs recordados ausentes.
+    private readonly HashSet<string> _watcherReportedIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _serviceProbeRunning = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, long> _serviceProbeFailedAt = new(StringComparer.OrdinalIgnoreCase);
+    // Fallos consecutivos por dispositivo: el reintento del sondeo GATT usa
+    // backoff exponencial (90 s → 30 min) para no martillear el radio con
+    // dispositivos BLE inalcanzables (auriculares, reloj, coche…).
+    private readonly Dictionary<string, int> _serviceProbeFailures = new(StringComparer.OrdinalIgnoreCase);
     private readonly System.Threading.Timer _radioTimer;
     private readonly SemaphoreSlim _pairGate = new(1, 1);
     private DeviceWatcher? _watcher;
@@ -367,6 +377,7 @@ public sealed class BluetoothDeviceService : IDisposable
             watcher = _watcher;
             _watcher = null;
             _devices.Clear();
+            _watcherReportedIds.Clear();
             // Al reiniciar el vigilante todos los dispositivos se reportan
             // como nuevos; se rearma el auto-emparejamiento para que una
             // reaparición pueda volver a intentarlo.
@@ -402,6 +413,7 @@ public sealed class BluetoothDeviceService : IDisposable
         lock (_gate)
         {
             _devices[info.Id] = device;
+            _watcherReportedIds.Add(info.Id);
         }
 
         DeviceAdded?.Invoke(info);
@@ -442,6 +454,7 @@ public sealed class BluetoothDeviceService : IDisposable
         lock (_gate)
         {
             _devices[info.Id] = device;
+            _watcherReportedIds.Add(info.Id);
         }
 
         DeviceUpdated?.Invoke(info);
@@ -454,6 +467,7 @@ public sealed class BluetoothDeviceService : IDisposable
         lock (_gate)
         {
             _devices.Remove(update.Id);
+            _watcherReportedIds.Remove(update.Id);
             // Nueva aparición = nuevo intento de auto-emparejamiento.
             _autoPairTriggered.Remove(update.Id);
         }
@@ -487,9 +501,14 @@ public sealed class BluetoothDeviceService : IDisposable
             : device.Name.Trim();
         string? address = GetDeviceProperty(device, "System.Devices.Aep.DeviceAddress") as string;
         bool isConnected = GetDeviceProperty(device, "System.Devices.Aep.IsConnected") is true;
-        // AEP «recordado» pero ausente: sigue enumerado aunque el aparato
-        // ya no esté al alcance. Los no emparejados se ocultan en ese caso.
-        bool isPresent = GetDeviceProperty(device, "System.Devices.Aep.IsPresent") is not false;
+        // «Presente» exige evidencia positiva: la propiedad IsPresent del AEP
+        // (no siempre se devuelve en la enumeración), conexión activa o que
+        // el DeviceWatcher lo haya reportado (solo emite dispositivos
+        // presentes/anunciando). Los AEP recordados de mandos ya
+        // desemparejados quedan fuera y no pueden auto-emparejarse.
+        bool isPresent = isConnected ||
+            GetDeviceProperty(device, "System.Devices.Aep.IsPresent") is true ||
+            _watcherReportedIds.Contains(device.Id);
 
         BluetoothTransport transport = device.Id.Contains("BluetoothLE", StringComparison.OrdinalIgnoreCase)
             ? BluetoothTransport.LowEnergy
@@ -607,9 +626,15 @@ public sealed class BluetoothDeviceService : IDisposable
         lock (_gate)
         {
             if (_serviceProbeRunning.Contains(info.Id) ||
-                _serviceConfirmedGamepads.Contains(info.Id) ||
-                (_serviceProbeFailedAt.TryGetValue(info.Id, out long failedAt) &&
-                 Environment.TickCount64 - failedAt < ServiceProbeRetryDelay.TotalMilliseconds))
+                _serviceConfirmedGamepads.Contains(info.Id))
+            {
+                return;
+            }
+
+            int failures = _serviceProbeFailures.GetValueOrDefault(info.Id);
+            long retryDelayMs = ServiceProbeRetryDelayFor(failures);
+            if (_serviceProbeFailedAt.TryGetValue(info.Id, out long failedAt) &&
+                Environment.TickCount64 - failedAt < retryDelayMs)
             {
                 return;
             }
@@ -625,7 +650,14 @@ public sealed class BluetoothDeviceService : IDisposable
             }
             catch (Exception exception)
             {
-                Log?.Invoke($"Sondeo de servicios Bluetooth falló para {info.Name}: {exception.Message}");
+                // Solo el primer fallo de la racha se registra: los timeouts
+                // de dispositivos inalcanzables son rutina esperada y no
+                // deben inundar el registro en cada reintento.
+                bool firstFailure = RegisterServiceProbeException(info.Id);
+                if (firstFailure)
+                {
+                    Log?.Invoke($"Sondeo de servicios Bluetooth falló para {info.Name}: {exception.Message}");
+                }
             }
             finally
             {
@@ -715,10 +747,11 @@ public sealed class BluetoothDeviceService : IDisposable
             {
                 _serviceConfirmedGamepads.Add(deviceId);
                 _serviceProbeFailedAt.Remove(deviceId);
+                _serviceProbeFailures.Remove(deviceId);
             }
             else
             {
-                _serviceProbeFailedAt[deviceId] = Environment.TickCount64;
+                MarkServiceProbeFailed(deviceId);
             }
         }
 
@@ -738,8 +771,36 @@ public sealed class BluetoothDeviceService : IDisposable
     {
         lock (_gate)
         {
+            _serviceProbeFailures[deviceId] =
+                _serviceProbeFailures.GetValueOrDefault(deviceId) + 1;
             _serviceProbeFailedAt[deviceId] = Environment.TickCount64;
         }
+    }
+
+    /// <summary>
+    /// Registra un fallo del sondeo que llegó como excepción. Devuelve true
+    /// solo en el primer fallo de la racha para que el llamador decida si
+    /// registrarlo (los reintentos silenciosos evitan spam en el log).
+    /// </summary>
+    private bool RegisterServiceProbeException(string deviceId)
+    {
+        lock (_gate)
+        {
+            bool firstFailure = !_serviceProbeFailures.ContainsKey(deviceId);
+            _serviceProbeFailures[deviceId] =
+                _serviceProbeFailures.GetValueOrDefault(deviceId) + 1;
+            _serviceProbeFailedAt[deviceId] = Environment.TickCount64;
+            return firstFailure;
+        }
+    }
+
+    private static long ServiceProbeRetryDelayFor(int consecutiveFailures)
+    {
+        // 90 s, 180 s, 360 s… con tope de 30 min. El desplazamiento se acota
+        // para no desbordar con rachas muy largas.
+        int shift = Math.Min(consecutiveFailures, 10);
+        double delayMs = ServiceProbeRetryDelay.TotalMilliseconds * (1 << shift);
+        return (long)Math.Min(delayMs, ServiceProbeMaxRetryDelay.TotalMilliseconds);
     }
 
     private static IEnumerable<ulong> CandidateAddresses(ulong address)
@@ -800,6 +861,12 @@ public sealed class BluetoothDeviceService : IDisposable
         if (!info.CanPair)
         {
             Log?.Invoke($"Autoemparejamiento omitido para {info.Name}: Windows indica CanPair=false.");
+            return;
+        }
+
+        if (!info.IsPresent)
+        {
+            Log?.Invoke($"Autoemparejamiento omitido para {info.Name}: el dispositivo no está presente.");
             return;
         }
 
@@ -1064,6 +1131,86 @@ public sealed class BluetoothDeviceService : IDisposable
         }
     }
 
+    /// <summary>
+    /// Delega la enumeración SDP de un dispositivo ya emparejado al helper
+    /// no elevado (GDM.Pair.exe, acción «connect»). Devuelve null si la
+    /// infraestructura del helper no está disponible.
+    /// </summary>
+    private async Task<BluetoothConnectResult?> TryConnectViaHelperAsync(string deviceId, string mac)
+    {
+        try
+        {
+            string? executablePath = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(executablePath) || !File.Exists(executablePath))
+            {
+                return null;
+            }
+
+            string? directory = Path.GetDirectoryName(executablePath);
+            if (string.IsNullOrEmpty(directory))
+            {
+                return null;
+            }
+
+            string helperPath = Path.Combine(directory, BluetoothPairHelper.HelperFileName);
+            if (!ToastNotificationService.EnsureHelperLink(helperPath, executablePath))
+            {
+                return null;
+            }
+
+            Directory.CreateDirectory(BluetoothPairHelper.WorkDirectory);
+            string requestId = Guid.NewGuid().ToString("N");
+            string resultPath = BluetoothPairHelper.ResultPath(requestId);
+            try { File.Delete(resultPath); } catch { }
+
+            await File.WriteAllTextAsync(
+                BluetoothPairHelper.RequestPath,
+                JsonSerializer.Serialize(new BluetoothPairHelper.PairRequest(
+                    deviceId, requestId, "connect", mac)))
+                .ConfigureAwait(false);
+
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{helperPath}\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true
+            });
+            Log?.Invoke($"Conexión de {deviceId} delegada a proceso no elevado (SDP).");
+
+            // La enumeración SDP es rápida cuando funciona; si el helper
+            // crashea dentro de la API nativa no escribe resultado y hay
+            // que cortar la espera pronto para no demorar la cadena.
+            DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (File.Exists(resultPath))
+                {
+                    string statusText = (await File.ReadAllTextAsync(resultPath)
+                        .ConfigureAwait(false)).Trim();
+                    try { File.Delete(resultPath); } catch { }
+
+                    if (Enum.TryParse<BluetoothConnectResult>(statusText, out BluetoothConnectResult parsed))
+                    {
+                        Log?.Invoke($"Conexión delegada (helper no elevado) → {parsed}");
+                        return parsed;
+                    }
+
+                    Log?.Invoke($"Conexión delegada devolvió estado ilegible: «{statusText}»");
+                    return BluetoothConnectResult.Failed;
+                }
+
+                await Task.Delay(500).ConfigureAwait(false);
+            }
+
+            Log?.Invoke("El helper de conexión no respondió a tiempo.");
+            return BluetoothConnectResult.Failed;
+        }
+        catch (Exception exception)
+        {
+            Log?.Invoke($"No se pudo usar el helper de conexión: {exception.Message}");
+            return null;
+        }
+    }
+
     private static BluetoothPairResult MapPairingStatus(DevicePairingResultStatus status) =>
         status switch
         {
@@ -1193,6 +1340,244 @@ public sealed class BluetoothDeviceService : IDisposable
         }
     }
 
+    /// <summary>
+    /// Fuerza la conexión de un dispositivo ya emparejado para que Windows
+    /// instale sus funciones (HID/SDP en clásico, HID-over-GATT en BLE).
+    /// Cubre el caso «emparejado pero sin mando»: el vínculo existe pero la
+    /// enumeración de servicios no llegó a ejecutarse (p. ej. emparejamientos
+    /// completados por la vía WinRT sin la enumeración SDP de la vía Win32).
+    /// </summary>
+    public async Task<BluetoothConnectResult> ConnectAsync(string deviceId)
+    {
+        // Comparte la exclusión con el emparejamiento: ambas operaciones
+        // tocan el stack Bluetooth y no deben solaparse.
+        await _pairGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            return await ConnectCoreAsync(deviceId).ConfigureAwait(false);
+        }
+        finally
+        {
+            _pairGate.Release();
+        }
+    }
+
+    private async Task<BluetoothConnectResult> ConnectCoreAsync(string deviceId)
+    {
+        try
+        {
+            DeviceInformation? aep = await GetDeviceAsync(deviceId).ConfigureAwait(false);
+            BluetoothDeviceInfo? info = aep is null ? null : BuildInfo(aep);
+            if (aep is null || info is null)
+            {
+                return BluetoothConnectResult.NotFound;
+            }
+
+            if (!info.IsPaired)
+            {
+                return BluetoothConnectResult.NotPaired;
+            }
+
+            Log?.Invoke($"Conexión solicitada para {info.Name} [{DescribeDeviceForLog(aep)}].");
+
+            // Primero la vía clásica: enumeración SDP delegada al helper no
+            // elevado. La API nativa de bthprops puede fallar a nivel de
+            // acceso y tumbar el proceso; en el helper aislado un crash
+            // solo se reporta como fallo.
+            string? mac = NormalizeMacAddress(info.Address) ??
+                Win32BluetoothPairing.MacFromDeviceId(info.Id);
+            if (mac is not null &&
+                await TryConnectViaHelperAsync(deviceId, mac).ConfigureAwait(false) ==
+                BluetoothConnectResult.Connected)
+            {
+                Log?.Invoke($"Conexión de {info.Name}: servicios clásicos enumerados (SDP).");
+                return BluetoothConnectResult.Connected;
+            }
+
+            // Respaldo BLE: la enumeración GATT obliga a Windows a
+            // conectar el enlace y a crear el nodo HID-over-GATT.
+            if (await TryConnectBleAsync(aep, info).ConfigureAwait(false))
+            {
+                Log?.Invoke($"Conexión de {info.Name}: servicios GATT enumerados.");
+                return BluetoothConnectResult.Connected;
+            }
+
+            // Último recurso: reescaneo PnP completo. Si el vínculo es
+            // válido, Windows re-evalúa el dispositivo y puede instalar la
+            // función HID que la vía SDP no pudo crear.
+            if (await TryPnpRescanAsync().ConfigureAwait(false))
+            {
+                Log?.Invoke($"Conexión de {info.Name}: reescaneo PnP ejecutado.");
+                return BluetoothConnectResult.Connected;
+            }
+
+            return BluetoothConnectResult.Failed;
+        }
+        catch (Exception exception)
+        {
+            Log?.Invoke($"Error al conectar {deviceId}: {exception.Message}");
+            return BluetoothConnectResult.Failed;
+        }
+    }
+
+    /// <summary>
+    /// Conexión BLE bajo demanda: resuelve el BluetoothLEDevice por dirección
+    /// y enumera los servicios GATT (esto establece el enlace GATT y hace que
+    /// Windows materialice el dispositivo HID-over-GATT que SDL detecta).
+    /// </summary>
+    private async Task<bool> TryConnectBleAsync(DeviceInformation aep, BluetoothDeviceInfo info)
+    {
+        string? addressText = info.Address ?? Win32BluetoothPairing.MacFromDeviceId(info.Id);
+        if (!TryParseBluetoothAddress(addressText, out ulong addressValue))
+        {
+            return false;
+        }
+
+        BluetoothAddressType reportedType =
+            GetDeviceProperty(aep, "System.Devices.Aep.Bluetooth.Le.AddressType") is byte typeByte
+                ? (BluetoothAddressType)typeByte
+                : BluetoothAddressType.Public;
+
+        var addressTypes = new List<BluetoothAddressType> { reportedType };
+        foreach (BluetoothAddressType type in new[]
+                 {
+                     BluetoothAddressType.Public,
+                     BluetoothAddressType.Random
+                 })
+        {
+            if (!addressTypes.Contains(type))
+            {
+                addressTypes.Add(type);
+            }
+        }
+
+        foreach (ulong candidate in CandidateAddresses(addressValue))
+        {
+            BluetoothLEDevice? bleDevice = null;
+            foreach (BluetoothAddressType type in addressTypes)
+            {
+                try
+                {
+                    bleDevice = await BluetoothLEDevice
+                        .FromBluetoothAddressAsync(candidate, type)
+                        .AsTask()
+                        .WaitAsync(TimeSpan.FromSeconds(10))
+                        .ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    // Se prueba la siguiente variante de dirección/tipo.
+                }
+
+                if (bleDevice is not null)
+                {
+                    break;
+                }
+            }
+
+            if (bleDevice is null)
+            {
+                continue;
+            }
+
+            try
+            {
+                GattDeviceServicesResult result = await bleDevice
+                    .GetGattServicesAsync(BluetoothCacheMode.Uncached)
+                    .AsTask()
+                    .WaitAsync(TimeSpan.FromSeconds(15))
+                    .ConfigureAwait(false);
+                Log?.Invoke(
+                    $"GATT {info.Name}: estado={result.Status}, " +
+                    $"servicios={(result.Status == GattCommunicationStatus.Success ? result.Services.Count : 0)}.");
+                return result.Status == GattCommunicationStatus.Success;
+            }
+            catch (Exception exception)
+            {
+                Log?.Invoke($"GATT {info.Name} falló: {exception.Message}");
+                return false;
+            }
+            finally
+            {
+                bleDevice.Dispose();
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Reescaneo PnP del sistema (pnputil /scan-devices). Proceso separado:
+    /// no puede tumbar GDM y usa el propio stack de Windows para re-evaluar
+    /// los dispositivos Bluetooth.
+    /// </summary>
+    private async Task<bool> TryPnpRescanAsync()
+    {
+        try
+        {
+            var startInfo = new ProcessStartInfo("pnputil", "/scan-devices")
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            using Process? process = Process.Start(startInfo);
+            if (process is null)
+            {
+                return false;
+            }
+
+            await process.WaitForExitAsync()
+                .WaitAsync(TimeSpan.FromSeconds(90))
+                .ConfigureAwait(false);
+            Log?.Invoke($"pnputil /scan-devices → código {process.ExitCode}.");
+            return process.ExitCode == 0;
+        }
+        catch (Exception exception)
+        {
+            Log?.Invoke($"pnputil /scan-devices falló: {exception.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>Normaliza «d0:bc:c1:96:c5:50» a minúsculas con dos puntos.</summary>
+    private static string? NormalizeMacAddress(string? address)
+    {
+        if (string.IsNullOrWhiteSpace(address))
+        {
+            return null;
+        }
+
+        var builder = new System.Text.StringBuilder(address.Length);
+        foreach (char c in address)
+        {
+            if (Uri.IsHexDigit(c))
+            {
+                builder.Append(char.ToLowerInvariant(c));
+            }
+        }
+
+        if (builder.Length != 12)
+        {
+            return null;
+        }
+
+        string hex = builder.ToString();
+        var result = new System.Text.StringBuilder(17);
+        for (int i = 0; i < 6; i++)
+        {
+            if (i > 0)
+            {
+                result.Append(':');
+            }
+
+            result.Append(hex, i * 2, 2);
+        }
+
+        return result.ToString();
+    }
+
     public async Task<bool> UnpairAsync(string deviceId)
     {
         // Se descarta la caché antes de resolver: un DeviceInformation
@@ -1262,6 +1647,14 @@ public enum BluetoothPairResult
     NotAllowed,
     Rejected,
     Canceled,
+    NotFound,
+    Failed
+}
+
+public enum BluetoothConnectResult
+{
+    Connected,
+    NotPaired,
     NotFound,
     Failed
 }

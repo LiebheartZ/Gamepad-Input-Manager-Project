@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Reflection;
 using System.Security.Principal;
 using GDM.Models;
+using Microsoft.Win32;
 using GDM.Services.Abstractions;
 using HIDMaestro;
 
@@ -10,13 +11,15 @@ namespace GDM.Services;
 public sealed class HidMaestroVirtualGamepadService : IVirtualGamepadService
 {
     private readonly IGamepadInputService _inputService;
-    private readonly Func<string?>? _xbox360Variant;
+    private readonly IAppLogService? _logService;
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private readonly ConcurrentDictionary<string, VirtualControllerSession> _sessions =
         new(StringComparer.Ordinal);
     private bool _isDisposed;
 
     public event Action<string, int, int>? RumbleReceived;
+    public event Action<string, VirtualTriggerEffect>? TriggerEffectReceived;
+    public event Action? VirtualParentageChanged;
 
     public bool IsRunning => !_sessions.IsEmpty;
     public IReadOnlyCollection<string> RunningDeviceKeys => _sessions.Keys.ToArray();
@@ -25,10 +28,10 @@ public sealed class HidMaestroVirtualGamepadService : IVirtualGamepadService
 
     public HidMaestroVirtualGamepadService(
         IGamepadInputService inputService,
-        Func<string?>? xbox360Variant = null)
+        IAppLogService? logService = null)
     {
         _inputService = inputService ?? throw new ArgumentNullException(nameof(inputService));
-        _xbox360Variant = xbox360Variant;
+        _logService = logService;
     }
 
     public bool CleanupOrphanedVirtualControllers()
@@ -56,6 +59,92 @@ public sealed class HidMaestroVirtualGamepadService : IVirtualGamepadService
             ? session.VirtualGamepadType
             : null;
 
+    public IReadOnlyCollection<(ushort VendorId, ushort ProductId)> GetRunningVirtualIdentities(
+        string virtualGamepadType)
+    {
+        var identities = new List<(ushort VendorId, ushort ProductId)>();
+        foreach (VirtualControllerSession session in _sessions.Values)
+        {
+            if (string.Equals(
+                    session.VirtualGamepadType,
+                    virtualGamepadType,
+                    StringComparison.Ordinal))
+            {
+                identities.Add(((ushort)session.OutputProfile.VendorId, (ushort)session.OutputProfile.ProductId));
+            }
+        }
+
+        return identities;
+    }
+
+    public ConnectedGamepad? GetSourceDeviceForVirtualDevice(ConnectedGamepad virtualDevice)
+    {
+        ArgumentNullException.ThrowIfNull(virtualDevice);
+        return FindSessionForVirtualDevice(virtualDevice)?.Device;
+    }
+
+    /// <summary>
+    /// True cuando el dispositivo casa con una sesión virtual por evidencia
+    /// fuerte (ruta HID registrada o identidad GDM-…), sin el respaldo
+    /// ambiguo por VID/PID. Sirve para clasificarlo como mando virtual aunque
+    /// su ruta no lleve el token HIDMAESTRO (p. ej. la función XUSB del 360).
+    /// </summary>
+    public bool IsConfirmedVirtualDevice(ConnectedGamepad device)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        foreach (VirtualControllerSession candidate in _sessions.Values)
+        {
+            if (candidate.MatchesVirtualDevicePath(device.DevicePath))
+            {
+                return true;
+            }
+
+            if (candidate.OutputProfile.VendorId == (ushort)(device.VendorId ?? 0) &&
+                candidate.OutputProfile.ProductId == (ushort)(device.ProductId ?? 0) &&
+                MatchesControllerIdentity(device, candidate.ControllerName))
+            {
+                return true;
+            }
+        }
+
+        // Clasificación agresiva: un dispositivo aún reportado por XInput
+        // (ruta "XInput#N", sin \?\HID resuelto) que coincide por fabricante
+        // y PID de interfaz con una sesión Xbox en curso se trata como
+        // virtual al instante, sin esperar a que Windows registre su
+        // interfaz HID. Acepta el riesgo de clasificar mal un mando Xbox
+        // real del mismo tipo conectado a la vez.
+        if (IsUnresolvedXInputDevice(device))
+        {
+            foreach (VirtualControllerSession candidate in _sessions.Values)
+            {
+                if (SessionMatchesUnresolvedXInput(candidate, device))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    public bool IsVirtualDeviceConnected(string deviceKey)
+    {
+        if (!_sessions.TryGetValue(deviceKey, out VirtualControllerSession? session))
+        {
+            return false;
+        }
+
+        try
+        {
+            HMPortSet ports = session.Controller.Ports;
+            return ports.Count == 0 || ports.Any(port => port.IsConnected);
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
     public GamepadInputSnapshot? TryGetVirtualOutputSnapshot(ConnectedGamepad virtualDevice)
     {
         ArgumentNullException.ThrowIfNull(virtualDevice);
@@ -68,13 +157,26 @@ public sealed class HidMaestroVirtualGamepadService : IVirtualGamepadService
 
     private VirtualControllerSession? FindSessionForVirtualDevice(ConnectedGamepad virtualDevice)
     {
+        // Coincidencia exacta por ruta HID registrada al crear el virtual:
+        // inmune a ambigüedades de VID/PID y a mandos reportados por XInput.
+        foreach (VirtualControllerSession candidate in _sessions.Values)
+        {
+            if (candidate.MatchesVirtualDevicePath(virtualDevice.DevicePath))
+            {
+                return candidate;
+            }
+        }
+
+        bool unresolvedXInput = IsUnresolvedXInputDevice(virtualDevice);
         VirtualControllerSession? match = null;
         int matches = 0;
         foreach (VirtualControllerSession candidate in _sessions.Values)
         {
-            if (candidate.LastSubmittedState is null ||
-                candidate.OutputProfile.VendorId != (ushort)(virtualDevice.VendorId ?? 0) ||
-                candidate.OutputProfile.ProductId != (ushort)(virtualDevice.ProductId ?? 0))
+            bool vidPidMatch =
+                candidate.OutputProfile.VendorId == (ushort)(virtualDevice.VendorId ?? 0) &&
+                candidate.OutputProfile.ProductId == (ushort)(virtualDevice.ProductId ?? 0);
+            if (!vidPidMatch &&
+                !(unresolvedXInput && SessionMatchesUnresolvedXInput(candidate, virtualDevice)))
             {
                 continue;
             }
@@ -88,8 +190,37 @@ public sealed class HidMaestroVirtualGamepadService : IVirtualGamepadService
             matches++;
         }
 
-        return match;
+        // Sin coincidencia de identidad solo se acepta el respaldo cuando hay
+        // una única sesión candidata: con varias del mismo VID/PID (p. ej. un
+        // mando real junto a su virtual) elegir la primera sería incorrecto.
+        // Excepción: un dispositivo aún sin ruta HID (XInput#N) se asocia de
+        // forma agresiva a la primera sesión que case, porque su identidad
+        // exacta no se conoce hasta que Windows termine de enumerarlo.
+        return matches == 1 || unresolvedXInput ? match : null;
     }
+
+    /// <summary>
+    /// True cuando SDL aún no ha resuelto la ruta HID del dispositivo y lo
+    /// reporta como "XInput#N" (o sin ruta): la ventana en la que un mando
+    /// virtual Xbox puede aparecer antes de que se registre su interfaz.
+    /// </summary>
+    private static bool IsUnresolvedXInputDevice(ConnectedGamepad device) =>
+        device.DevicePath is null ||
+        !device.DevicePath.StartsWith(@"\\?\", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Coincidencia agresiva para mandos virtuales Xbox aún vistos por XInput:
+    /// SDL reporta el VID/PID de la interfaz XInput (p. ej. 045E/028E en el
+    /// 360), no el del perfil de salida, así que se acepta cualquier PID de
+    /// interfaz Xbox conocido. Los virtuales Sony nunca aparecen como XInput.
+    /// </summary>
+    private static bool SessionMatchesUnresolvedXInput(
+        VirtualControllerSession session, ConnectedGamepad device) =>
+        VirtualGamepadTypes.IsXbox(session.VirtualGamepadType) &&
+        device.VendorId == 0x045E &&
+        device.ProductId is ushort productId &&
+        (productId == session.OutputProfile.ProductId ||
+         HidDevicePathResolver.IsXboxXInputInterfaceProductId(productId));
 
     private static bool MatchesControllerIdentity(ConnectedGamepad device, string controllerName) =>
         ContainsOrdinal(device.Name, controllerName) ||
@@ -181,6 +312,9 @@ public sealed class HidMaestroVirtualGamepadService : IVirtualGamepadService
         // dispositivo virtual). Se hace fuera del gate para no bloquear
         // RebindDevice/StopAsync mientras tanto; el registro sigue siendo
         // atómico dentro del gate.
+        HashSet<string>? hidMaestroPathsBeforeCreate = null;
+        int profileVendorId = 0;
+        int profileProductId = 0;
         VirtualControllerSession session = await Task.Run(() =>
         {
             var context = new HMContext();
@@ -188,9 +322,7 @@ public sealed class HidMaestroVirtualGamepadService : IVirtualGamepadService
             {
                 context.LoadDefaultProfiles();
                 HMProfile outputProfile = context.GetProfile(
-                        VirtualGamepadTypes.HidMaestroProfileId(
-                            normalizedType,
-                            _xbox360Variant?.Invoke()))
+                        VirtualGamepadTypes.HidMaestroProfileId(normalizedType))
                     ?? throw new InvalidOperationException(
                         $"HIDMaestro no incluye el perfil de mando virtual {VirtualGamepadTypes.DisplayName(normalizedType)}.");
                 if (!context.IsDriverInstalled)
@@ -204,15 +336,38 @@ public sealed class HidMaestroVirtualGamepadService : IVirtualGamepadService
                         "HIDMaestro no pudo confirmar que su controlador quedó instalado.");
                 }
 
-                if (string.Equals(normalizedType, VirtualGamepadTypes.DualShock4, StringComparison.Ordinal))
+                VirtualDeviceStrings? usbStrings =
+                    VirtualGamepadTypes.UsbStringsFor(normalizedType);
+                if (usbStrings is { } strings)
+                {
+                    outputProfile = new HMProfileBuilder()
+                        .FromProfile(outputProfile)
+                        .DeviceDescription(strings.DeviceDescription)
+                        .ProductString(strings.ProductString)
+                        .ManufacturerString(strings.ManufacturerString)
+                        .Build();
+                }
+
+                if (VirtualGamepadTypes.IsSony(normalizedType))
                 {
                     TryArmExtendedReport(outputProfile);
                 }
+
+                // Foto de las rutas HIDMaestro existentes: las que aparezcan
+                // tras CreateController son las de este mando virtual y sirven
+                // para identificarlo exactamente aunque SDL lo reporte por
+                // XInput o con VID/PID ambiguos.
+                hidMaestroPathsBeforeCreate = HidDevicePathResolver
+                    .EnumerateHidInterfacePaths()
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                profileVendorId = Convert.ToInt32(outputProfile.VendorId);
+                profileProductId = Convert.ToInt32(outputProfile.ProductId);
 
                 string controllerName = $"GDM-{Guid.NewGuid():N}";
                 HMController controller = context.CreateController(
                     outputProfile,
                     controllerName);
+                ClearDirectInputNameCache(outputProfile);
                 return new VirtualControllerSession(
                     context,
                     controller,
@@ -265,10 +420,91 @@ public sealed class HidMaestroVirtualGamepadService : IVirtualGamepadService
                 throw new InvalidOperationException(
                     "No se pudo registrar la salida virtual para este mando físico.");
             }
+
+            _ = CaptureVirtualDevicePathsAsync(
+                session,
+                hidMaestroPathsBeforeCreate,
+                profileVendorId,
+                profileProductId);
         }
         finally
         {
             _lifecycleGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Espera a que el devnode HID del mando virtual se registre y guarda en
+    /// la sesión las rutas de interfaz que no existían antes de crearlo.
+    /// </summary>
+    private async Task CaptureVirtualDevicePathsAsync(
+        VirtualControllerSession session,
+        HashSet<string>? pathsBeforeCreate,
+        int profileVendorId,
+        int profileProductId)
+    {
+        try
+        {
+            int emptyStreak = 0;
+            bool found = false;
+            // El XUSB del Xbox 360 puede tardar varios segundos en enumerar
+            // todas sus interfaces: se sondea ~4 s y, tras el primer hallazgo,
+            // dos sondeos más para capturar las interfaces hermanas.
+            for (int round = 0; round < 14; round++)
+            {
+                // Sondeos más juntos al principio: la mayoría de dispositivos
+                // registra su ruta HID en el primer medio segundo.
+                await Task.Delay(round < 4 ? 120 : 300);
+                // Se aceptan rutas HIDMaestro explícitas y también rutas HID
+                // nuevas del mismo fabricante que el perfil: los tipos que
+                // exponen función XUSB (p. ej. Xbox 360, cuyo PID de interfaz
+                // difiere del PID de producto) no llevan el token «HIDMAESTRO».
+                // La foto previa descarta dispositivos que ya existían.
+                string[] fresh = HidDevicePathResolver
+                    .EnumerateHidInterfacePaths()
+                    .Where(path => pathsBeforeCreate?.Contains(path) != true &&
+                        (path.Contains("HIDMAESTRO", StringComparison.OrdinalIgnoreCase) ||
+                         HidDevicePathResolver.PathMatchesVidPid(
+                             path, profileVendorId, profileProductId) ||
+                         HidDevicePathResolver.PathMatchesVendorId(
+                             path, profileVendorId)))
+                    .ToArray();
+                if (fresh.Length > 0)
+                {
+                    session.RegisterVirtualDevicePaths(fresh);
+                    found = true;
+                    emptyStreak = 0;
+                    _logService?.Write(
+                        DiagnosticLogLevel.Information,
+                        "HIDMaestro",
+                        $"Rutas del mando virtual ({session.VirtualGamepadType}) " +
+                        $"ronda={round}: [{string.Join(" | ", fresh)}]");
+                }
+                else if (found && ++emptyStreak >= 2)
+                {
+                    // Dos sondeos seguidos sin novedades tras el primer hallazgo.
+                    break;
+                }
+            }
+
+            if (session.VirtualDevicePaths.Count == 0)
+            {
+                _logService?.Write(
+                    DiagnosticLogLevel.Warning,
+                    "HIDMaestro",
+                    $"No se capturaron rutas HID para el mando virtual " +
+                    $"({session.VirtualGamepadType}); el emparejamiento usará " +
+                    "el respaldo por VID/PID.");
+            }
+            else
+            {
+                VirtualParentageChanged?.Invoke();
+            }
+        }
+        catch
+        {
+            // El etiquetado es una ayuda de diagnóstico/ordenación: si falla,
+            // el emparejamiento sigue funcionando por VID/PID e identidad.
         }
     }
 
@@ -407,19 +643,95 @@ public sealed class HidMaestroVirtualGamepadService : IVirtualGamepadService
         }
     }
 
+    // DirectInput/joy.cpl cachean el nombre del mando en
+    // HKCU\...\Joystick\OEM\VID_xxxx&PID_yyyy (valor OEMName) la primera vez
+    // que ven el VID/PID. Si el perfil cambia sus strings USB, la caché
+    // seguiría mostrando el nombre antiguo; se elimina para forzar refresco.
+    private static void ClearDirectInputNameCache(HMProfile profile)
+    {
+        try
+        {
+            using RegistryKey? oemKey = Registry.CurrentUser.OpenSubKey(
+                @"System\CurrentControlSet\Control\MediaProperties\PrivateProperties\Joystick\OEM",
+                writable: true);
+            oemKey?.DeleteSubKeyTree(
+                $"VID_{profile.VendorId:X4}&PID_{profile.ProductId:X4}",
+                throwOnMissingSubKey: false);
+        }
+        catch
+        {
+            // Best-effort: si la caché no se puede limpiar, el nombre viejo
+            // puede persistir en joy.cpl pero el dispositivo sigue funcionando.
+        }
+    }
+
     private void OnOutputPacket(VirtualControllerSession session, HMOutputPacket packet)
     {
         ReadOnlySpan<byte> data = packet.Data.Span;
+        if (VirtualGamepadTypes.IsXbox(session.VirtualGamepadType) ||
+            VirtualGamepadTypes.IsSony(session.VirtualGamepadType))
+        {
+            LogOutputPacket(session, packet);
+        }
+
         if (packet.Source == HMOutputSource.XInput && data.Length >= 4)
         {
+            // Paquete de salida del companion XUSB (xbox-360-wired/type2):
+            // data[0..1]=cabecera, data[2]=motor izquierdo, data[3]=motor
+            // derecho (bytes 0-255), data[4]=flag constante. Confirmado en
+            // gdm.log: prueba 900ms → [00 00 FF FF 02].
             EmitRumble(session, data[2], data[3]);
             return;
         }
 
         if (packet.Source is HMOutputSource.HidOutput or HMOutputSource.HidFeature)
         {
+            if (VirtualGamepadTypes.IsXbox(session.VirtualGamepadType) &&
+                packet.ReportId == 0x0F && data.Length >= 4)
+            {
+                // XboxGIP (One/Series, driverMode xinputhid): reporte de
+                // salida 0x0F; data[2]=motor izquierdo, data[3]=motor derecho
+                // en escala 0-100. La parada llega como (0,0).
+                EmitRumble(
+                    session,
+                    Math.Clamp(data[2] * 255 / 100, 0, 255),
+                    Math.Clamp(data[3] * 255 / 100, 0, 255));
+                return;
+            }
+
             TryEmitDs4Rumble(session, packet.ReportId, data);
         }
+    }
+
+    private void LogOutputPacket(VirtualControllerSession session, HMOutputPacket packet)
+    {
+        if (_logService is null)
+        {
+            return;
+        }
+
+        long now = Environment.TickCount64;
+        if (now - session.LastOutputLogMs < 250)
+        {
+            return;
+        }
+
+        session.LastOutputLogMs = now;
+        ReadOnlySpan<byte> data = packet.Data.Span;
+        int length = Math.Min(data.Length, 40);
+        var hex = new char[length * 3];
+        for (int i = 0; i < length; i++)
+        {
+            hex[i * 3] = Convert.ToHexString(data.Slice(i, 1))[0];
+            hex[i * 3 + 1] = Convert.ToHexString(data.Slice(i, 1))[1];
+            hex[i * 3 + 2] = ' ';
+        }
+
+        _logService.Write(
+            DiagnosticLogLevel.Information,
+            "HIDMaestro",
+            $"Salida ({session.VirtualGamepadType}): source={packet.Source} " +
+            $"reportId=0x{packet.ReportId:X2} len={data.Length} data=[{new string(hex).TrimEnd()}]");
     }
 
     // DualShock 4: el host envía el reporte de efectos por HID.
@@ -456,14 +768,228 @@ public sealed class HidMaestroVirtualGamepadService : IVirtualGamepadService
         if (args.Fields.TryGetValue("leftMotor", out object? low) &&
             args.Fields.TryGetValue("rightMotor", out object? high))
         {
+            LogDecodedRumble(session, low, high, args);
             EmitRumble(session, ToByte(low), ToByte(high));
         }
+
+        TryEmitTriggerEffect(session, args);
+    }
+
+    // DualSense: el perfil «dualsense» declara extendedOutputReport 0x02 con
+    // campos rightTriggerEffect/leftTriggerEffect (modo + 10 parámetros) y
+    // validFlag0/validFlag1. Los bits 0x04/0x08 de validFlag0 habilitan los
+    // grupos de gatillo derecho/izquierdo; sin el bit, el grupo no se aplica
+    // en el mando físico y hay que emitir el canal «off» si antes estaba activo.
+    private void TryEmitTriggerEffect(VirtualControllerSession session, HMOutputDecodedEventArgs args)
+    {
+        IReadOnlyDictionary<string, object> fields = args.Fields;
+        bool hasAdaptive =
+            fields.ContainsKey("leftTriggerEffect") ||
+            fields.ContainsKey("rightTriggerEffect");
+
+        if (!hasAdaptive)
+        {
+            TryEmitImpulseTrigger(session, fields);
+            return;
+        }
+
+        // flag0 ausente → null (heurística); presente → bit por canal.
+        int? flag0 = fields.TryGetValue("validFlag0", out object? flag0Value)
+            ? ToByte(flag0Value)
+            : null;
+
+        AdaptiveTriggerChannel? left = TryReadAdaptiveChannel(
+            fields,
+            "leftTriggerEffect",
+            flag0 is null ? null : (flag0.Value & 0x08) != 0);
+        AdaptiveTriggerChannel? right = TryReadAdaptiveChannel(
+            fields,
+            "rightTriggerEffect",
+            flag0 is null ? null : (flag0.Value & 0x04) != 0);
+
+        if (left is null && right is null)
+        {
+            return;
+        }
+
+        if (TriggerEffectReceived is null)
+        {
+            return;
+        }
+
+        var effect = new VirtualTriggerEffect(
+            LeftAdaptive: left,
+            RightAdaptive: right);
+        foreach (Action<string, VirtualTriggerEffect> handler in
+            TriggerEffectReceived.GetInvocationList())
+        {
+            try
+            {
+                handler(session.Device.DeviceKey, effect);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private static AdaptiveTriggerChannel? TryReadAdaptiveChannel(
+        IReadOnlyDictionary<string, object> fields,
+        string key,
+        bool? enabledByFlag)
+    {
+        if (!fields.TryGetValue(key, out object? value) ||
+            TryReadBytes(value) is not { Length: > 0 } bytes)
+        {
+            return null;
+        }
+
+        // enabledByFlag == false: el informe no aplica ese grupo, aunque los
+        // bytes traigan restos de un efecto anterior — reenviarlos
+        // resucitaría un efecto terminado. enabledByFlag == null (sin
+        // validFlag0): solo se reenvía si hay datos no nulos.
+        if (enabledByFlag == false)
+        {
+            return null;
+        }
+        if (enabledByFlag is null && bytes.All(b => b == 0))
+        {
+            return null;
+        }
+
+        byte mode = bytes[0];
+        int paramCount = Math.Min(bytes.Length - 1, 10);
+        byte[] parameters = new byte[paramCount];
+        Array.Copy(bytes, 1, parameters, 0, paramCount);
+        return new AdaptiveTriggerChannel(mode, parameters);
+    }
+
+    // Xbox (intento): los perfiles Xbox no declaran extendedOutputReport,
+    // así que los impulse triggers solo pueden llegar como campos decodificados
+    // por el resolvedor GIP interno de HIDMaestro o quedar invisibles. Se
+    // exploran nombres plausibles y se reenvían como nivel 0..1.
+    private void TryEmitImpulseTrigger(
+        VirtualControllerSession session,
+        IReadOnlyDictionary<string, object> fields)
+    {
+        float? left = TryReadImpulse(fields, "left");
+        float? right = TryReadImpulse(fields, "right");
+        if (left is null && right is null)
+        {
+            LogDecodedFieldNamesOnce(session, fields);
+            return;
+        }
+
+        if (TriggerEffectReceived is null)
+        {
+            return;
+        }
+
+        var effect = new VirtualTriggerEffect(
+            LeftImpulse: left,
+            RightImpulse: right);
+        foreach (Action<string, VirtualTriggerEffect> handler in
+            TriggerEffectReceived.GetInvocationList())
+        {
+            try
+            {
+                handler(session.Device.DeviceKey, effect);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private static float? TryReadImpulse(
+        IReadOnlyDictionary<string, object> fields, string side)
+    {
+        foreach ((string key, object value) in fields)
+        {
+            if (!key.StartsWith(side, StringComparison.OrdinalIgnoreCase) ||
+                !key.Contains("rigger", StringComparison.OrdinalIgnoreCase) &&
+                !key.Contains("mpulse", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (value is int or long or float or double or byte or short)
+            {
+                double raw = Convert.ToDouble(value);
+                // GameInput usa 0..1; algunos decoders reportan 0..100 o 0..255.
+                float normalized = raw <= 1.0
+                    ? (float)Math.Clamp(raw, 0, 1)
+                    : raw <= 100.0
+                        ? (float)Math.Clamp(raw / 100.0, 0, 1)
+                        : (float)Math.Clamp(raw / 255.0, 0, 1);
+                return normalized;
+            }
+        }
+
+        return null;
+    }
+
+    private void LogDecodedFieldNamesOnce(
+        VirtualControllerSession session,
+        IReadOnlyDictionary<string, object> fields)
+    {
+        if (_logService is null || session.LoggedDecodedFields)
+        {
+            return;
+        }
+
+        session.LoggedDecodedFields = true;
+        string names = string.Join(", ", fields.Keys);
+        _logService.Write(
+            DiagnosticLogLevel.Information,
+            "HIDMaestro",
+            $"Campos decodificados ({session.VirtualGamepadType}): [{names}]");
+    }
+
+    private static byte[]? TryReadBytes(object? value) => value switch
+    {
+        null => null,
+        byte[] array => array,
+        ReadOnlyMemory<byte> memory => memory.ToArray(),
+        System.Collections.Generic.IEnumerable<byte> sequence => sequence.ToArray(),
+        _ => null
+    };
+
+    private void LogDecodedRumble(
+        VirtualControllerSession session,
+        object? low,
+        object? high,
+        HMOutputDecodedEventArgs args)
+    {
+        if (_logService is null)
+        {
+            return;
+        }
+
+        long now = Environment.TickCount64;
+        if (now - session.LastDecodedRumbleLogMs < 250)
+        {
+            return;
+        }
+
+        session.LastDecodedRumbleLogMs = now;
+        string fields = string.Join(
+            ", ",
+            args.Fields.Select(pair => $"{pair.Key}={pair.Value}"));
+        _logService.Write(
+            DiagnosticLogLevel.Information,
+            "HIDMaestro",
+            $"Rumble decodificado ({session.VirtualGamepadType}): " +
+            $"left={low} right={high}; campos=[{fields}]");
     }
 
     private void EmitRumble(VirtualControllerSession session, int low, int high)
     {
         long now = Environment.TickCount64;
-        if (now - session.LastRumbleEmitMs < 50)
+        // Los paquetes de parada (0,0) siempre pasan: son la señal que
+        // detiene la vibración reenviada; si el throttle los tragara, el
+        // hold físico seguiría vibrando hasta expirar por silencio.
+        if (now - session.LastRumbleEmitMs < 50 && (low != 0 || high != 0))
         {
             return;
         }
@@ -546,7 +1072,7 @@ public sealed class HidMaestroVirtualGamepadService : IVirtualGamepadService
         MotionSensorData? fresh,
         int? intervalMs)
     {
-        if (!string.Equals(session.VirtualGamepadType, VirtualGamepadTypes.DualShock4, StringComparison.Ordinal) ||
+        if (!VirtualGamepadTypes.IsSony(session.VirtualGamepadType) ||
             intervalMs is null or <= 0)
         {
             session.LastMotion = null;
@@ -639,7 +1165,33 @@ public sealed class HidMaestroVirtualGamepadService : IVirtualGamepadService
         public string ControllerName { get; } = controllerName;
         public HMGamepadState? LastSubmittedState { get; set; }
         public long LastRumbleEmitMs;
+        public long LastOutputLogMs;
+        public long LastDecodedRumbleLogMs;
+        public bool LoggedDecodedFields;
         public MotionSensorData? LastMotion { get; set; }
         public long LastMotionSubmitMs;
+        private readonly HashSet<string> _virtualDevicePaths = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Rutas de interfaz HID registradas para este mando virtual al crearlo.
+        /// Permiten identificar el dispositivo exacto aunque SDL lo reporte por
+        /// XInput o con VID/PID ambiguos.
+        /// </summary>
+        public IReadOnlyCollection<string> VirtualDevicePaths => _virtualDevicePaths;
+
+        public void RegisterVirtualDevicePaths(IEnumerable<string> paths)
+        {
+            foreach (string path in paths)
+            {
+                _virtualDevicePaths.Add(path);
+            }
+        }
+
+        public bool MatchesVirtualDevicePath(string? devicePath) =>
+            devicePath is not null &&
+            _virtualDevicePaths.Any(registered =>
+                string.Equals(registered, devicePath, StringComparison.OrdinalIgnoreCase) ||
+                devicePath.Contains(registered, StringComparison.OrdinalIgnoreCase) ||
+                registered.Contains(devicePath, StringComparison.OrdinalIgnoreCase));
     }
 }

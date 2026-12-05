@@ -7,10 +7,10 @@
     <AssemblyName>RawDump</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
-    <None Include="..\..\bin\BuildCheck200\SDL2.dll" Link="SDL2.dll">
+    <None Include="..\..\bin\Release\SDL2.dll" Link="SDL2.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
-    <None Include="..\..\bin\BuildCheck200\SDL3.dll" Link="SDL3.dll">
+    <None Include="..\..\bin\Release\SDL3.dll" Link="SDL3.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>

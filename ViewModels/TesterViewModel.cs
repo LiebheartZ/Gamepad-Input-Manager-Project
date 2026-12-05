@@ -4,6 +4,7 @@ using System.IO;
 using System.Runtime.CompilerServices;
 using System.Windows.Input;
 using GDM.Models;
+using GDM.Services;
 using GDM.Services.Abstractions;
 
 namespace GDM.ViewModels;
@@ -13,14 +14,28 @@ public sealed class TesterViewModel : INotifyPropertyChanged
     private readonly IGamepadInputService? _inputService;
     private readonly IVirtualGamepadService? _virtualGamepadService;
     private readonly Func<ConnectedGamepad, bool>? _requestElevatedVirtualGamepad;
-    private readonly Func<string>? _defaultVirtualGamepadType;
+    private readonly Func<ConnectedGamepad, string>? _resolveVirtualGamepadType;
     private readonly Action<string>? _logInputError;
+    private readonly Action<string>? _logInputInfo;
     private readonly AsyncCommand _selectDeviceCommand;
     private readonly AsyncCommand _startVirtualGamepadCommand;
     private readonly AsyncCommand _stopVirtualGamepadCommand;
     private readonly AsyncCommand _rumbleWeakCommand;
     private readonly AsyncCommand _rumbleStrongCommand;
     private readonly AsyncCommand _rumbleStopCommand;
+    private readonly AsyncCommand _triggerWeaponLeftCommand;
+    private readonly AsyncCommand _triggerWeaponRightCommand;
+    private readonly AsyncCommand _triggerVibrationLeftCommand;
+    private readonly AsyncCommand _triggerVibrationRightCommand;
+    private readonly AsyncCommand _triggerFeedbackLeftCommand;
+    private readonly AsyncCommand _triggerFeedbackRightCommand;
+    private readonly AsyncCommand _triggerOffCommand;
+    private readonly AsyncCommand _impulseLeftCommand;
+    private readonly AsyncCommand _impulseRightCommand;
+    private readonly AsyncCommand _impulseBothCommand;
+    private readonly ISonyControllerLedService? _ledService;
+    private readonly GameInputExtraButtonService? _gameInputService;
+    private int _triggerTestGeneration;
     private ConnectedGamepad? _selectedDevice;
     private GamepadInputSnapshot? _inputSnapshot;
     private string _inputStatus = "Selecciona un mando conectado para leer sus entradas.";
@@ -39,6 +54,16 @@ public sealed class TesterViewModel : INotifyPropertyChanged
     public ICommand RumbleWeakCommand => _rumbleWeakCommand;
     public ICommand RumbleStrongCommand => _rumbleStrongCommand;
     public ICommand RumbleStopCommand => _rumbleStopCommand;
+    public ICommand TriggerWeaponLeftCommand => _triggerWeaponLeftCommand;
+    public ICommand TriggerWeaponRightCommand => _triggerWeaponRightCommand;
+    public ICommand TriggerVibrationLeftCommand => _triggerVibrationLeftCommand;
+    public ICommand TriggerVibrationRightCommand => _triggerVibrationRightCommand;
+    public ICommand TriggerFeedbackLeftCommand => _triggerFeedbackLeftCommand;
+    public ICommand TriggerFeedbackRightCommand => _triggerFeedbackRightCommand;
+    public ICommand TriggerOffCommand => _triggerOffCommand;
+    public ICommand ImpulseLeftCommand => _impulseLeftCommand;
+    public ICommand ImpulseRightCommand => _impulseRightCommand;
+    public ICommand ImpulseBothCommand => _impulseBothCommand;
     public ConnectedGamepad? SelectedDevice
     {
         get => _selectedDevice;
@@ -52,6 +77,16 @@ public sealed class TesterViewModel : INotifyPropertyChanged
                 OnPropertyChanged(nameof(IsSelectedDeviceVirtualGamepadRunning));
                 OnPropertyChanged(nameof(CanStopVirtualGamepad));
                 OnPropertyChanged(nameof(CanStartVirtualGamepad));
+                OnPropertyChanged(nameof(IsSonyDevice));
+                OnPropertyChanged(nameof(ShowSonyLayout));
+                OnPropertyChanged(nameof(ShowXboxLayout));
+                OnPropertyChanged(nameof(ShowShareXbox));
+                OnPropertyChanged(nameof(ShowShareSony));
+                OnPropertyChanged(nameof(IsDualSenseDevice));
+                OnPropertyChanged(nameof(ShowMiscButton));
+                OnPropertyChanged(nameof(ShowAdaptiveTriggerTests));
+                OnPropertyChanged(nameof(ShowImpulseTriggerTests));
+                OnPropertyChanged(nameof(ShowNoTriggerTests));
                 _inputStatus = value is null
                     ? "Selecciona un mando conectado para leer sus entradas."
                     : _inputService is null
@@ -64,6 +99,16 @@ public sealed class TesterViewModel : INotifyPropertyChanged
                 _rumbleWeakCommand.NotifyCanExecuteChanged();
                 _rumbleStrongCommand.NotifyCanExecuteChanged();
                 _rumbleStopCommand.NotifyCanExecuteChanged();
+                _triggerWeaponLeftCommand.NotifyCanExecuteChanged();
+                _triggerWeaponRightCommand.NotifyCanExecuteChanged();
+                _triggerVibrationLeftCommand.NotifyCanExecuteChanged();
+                _triggerVibrationRightCommand.NotifyCanExecuteChanged();
+                _triggerFeedbackLeftCommand.NotifyCanExecuteChanged();
+                _triggerFeedbackRightCommand.NotifyCanExecuteChanged();
+                _triggerOffCommand.NotifyCanExecuteChanged();
+                _impulseLeftCommand.NotifyCanExecuteChanged();
+                _impulseRightCommand.NotifyCanExecuteChanged();
+                _impulseBothCommand.NotifyCanExecuteChanged();
             }
         }
     }
@@ -109,6 +154,12 @@ public sealed class TesterViewModel : INotifyPropertyChanged
                 OnPropertyChanged(nameof(IsLeftTriggerPressed));
                 OnPropertyChanged(nameof(IsRightTriggerPressed));
                 OnPropertyChanged(nameof(IsTouchpadPressed));
+                OnPropertyChanged(nameof(IsMiscPressed));
+                OnPropertyChanged(nameof(HasMiscButton));
+                OnPropertyChanged(nameof(ShowMiscButton));
+                OnPropertyChanged(nameof(ShowAdaptiveTriggerTests));
+                OnPropertyChanged(nameof(ShowImpulseTriggerTests));
+                OnPropertyChanged(nameof(ShowNoTriggerTests));
                 OnPropertyChanged(nameof(IsSelectPressed));
                 OnPropertyChanged(nameof(IsStartPressed));
                 OnPropertyChanged(nameof(IsHomePressed));
@@ -118,6 +169,10 @@ public sealed class TesterViewModel : INotifyPropertyChanged
                 OnPropertyChanged(nameof(IsDpadRightPressed));
                 OnPropertyChanged(nameof(IsLeftShoulderPressed));
                 OnPropertyChanged(nameof(IsRightShoulderPressed));
+                OnPropertyChanged(nameof(IsSharePressed));
+                OnPropertyChanged(nameof(HasShareButton));
+                OnPropertyChanged(nameof(ShowShareXbox));
+                OnPropertyChanged(nameof(ShowShareSony));
                 OnPropertyChanged(nameof(MotionSensorsText));
                 OnPropertyChanged(nameof(HasMotionData));
                 OnPropertyChanged(nameof(MotionAccelText));
@@ -218,8 +273,14 @@ public sealed class TesterViewModel : INotifyPropertyChanged
         IsButtonPressed("Stick der. (R3)") || IsButtonPressed("Stick der.");
     public bool IsLeftTriggerPressed => LeftTriggerLevel > 0.05d;
     public bool IsRightTriggerPressed => RightTriggerLevel > 0.05d;
-    public bool IsTouchpadPressed =>
-        IsButtonPressed("Panel táctil (clic)") || IsButtonPressed("Botón extra (Misc 1)");
+    public bool IsTouchpadPressed => IsButtonPressed("Panel táctil (clic)");
+    public bool IsMiscPressed =>
+        IsButtonPressed("Botón extra (Misc 1)") || IsButtonPressed("Micrófono");
+    public bool HasMiscButton => InputSnapshot?.Buttons.Any(button =>
+        button.Name is "Botón extra (Misc 1)" or "Micrófono") == true;
+    public bool IsDualSenseDevice =>
+        SelectedDevice?.Name.Contains("DualSense", StringComparison.OrdinalIgnoreCase) == true;
+    public bool ShowMiscButton => HasMiscButton && IsDualSenseDevice;
     public bool IsSelectPressed => IsButtonPressed("Atrás / Share");
     public bool IsHomePressed => IsButtonPressed("Guía / PS") || IsButtonPressed("Guía");
     public bool IsStartPressed => IsButtonPressed("Inicio / Options");
@@ -231,6 +292,27 @@ public sealed class TesterViewModel : INotifyPropertyChanged
         IsButtonPressed("Hombro izq. (L1)") || IsButtonPressed("Hombro izq.");
     public bool IsRightShoulderPressed =>
         IsButtonPressed("Hombro der. (R1)") || IsButtonPressed("Hombro der.");
+    public bool IsSharePressed => IsButtonPressed("Share");
+    public bool HasShareButton =>
+        InputSnapshot?.Buttons.Any(button => button.Name == "Share") == true;
+    public bool IsSonyDevice => SelectedDevice?.VendorId == 0x054C;
+    public bool IsXboxDevice => SelectedDevice?.VendorId == 0x045E;
+    // Los gatillos adaptativos solo existen en DualSense (USB/BT); el DS4 no
+    // los soporta aunque comparta fabricante.
+    public bool ShowAdaptiveTriggerTests =>
+        SelectedDevice is { VendorId: 0x054C } device &&
+        device.Name.Contains("DualSense", StringComparison.OrdinalIgnoreCase) &&
+        _ledService is not null;
+    public bool ShowImpulseTriggerTests =>
+        IsXboxDevice && _gameInputService?.HasDevice(SelectedDevice?.DevicePath) == true;
+    public bool ShowNoTriggerTests =>
+        SelectedDevice is not null &&
+        !ShowAdaptiveTriggerTests &&
+        !ShowImpulseTriggerTests;
+    public bool ShowSonyLayout => IsSonyDevice;
+    public bool ShowXboxLayout => !IsSonyDevice;
+    public bool ShowShareXbox => HasShareButton && !IsSonyDevice;
+    public bool ShowShareSony => HasShareButton && IsSonyDevice;
 
     private MotionSensorData? MotionData =>
         _motionTestActive ? InputSnapshot?.Motion : null;
@@ -382,13 +464,19 @@ public sealed class TesterViewModel : INotifyPropertyChanged
         Action<string>? logInputError = null,
         IVirtualGamepadService? virtualGamepadService = null,
         Func<ConnectedGamepad, bool>? requestElevatedVirtualGamepad = null,
-        Func<string>? defaultVirtualGamepadType = null)
+        Func<ConnectedGamepad, string>? resolveVirtualGamepadType = null,
+        Action<string>? logInputInfo = null,
+        ISonyControllerLedService? ledService = null,
+        GameInputExtraButtonService? gameInputService = null)
     {
         _inputService = inputService;
         _virtualGamepadService = virtualGamepadService;
         _requestElevatedVirtualGamepad = requestElevatedVirtualGamepad;
-        _defaultVirtualGamepadType = defaultVirtualGamepadType;
+        _resolveVirtualGamepadType = resolveVirtualGamepadType;
         _logInputError = logInputError;
+        _logInputInfo = logInputInfo;
+        _ledService = ledService;
+        _gameInputService = gameInputService;
         if (_inputService is null)
         {
             _inputStatus = "La lectura de entradas SDL no está disponible.";
@@ -421,10 +509,136 @@ public sealed class TesterViewModel : INotifyPropertyChanged
         _rumbleStopCommand = new AsyncCommand(
             _ => RumbleTestAsync(0, 0, 60),
             _ => CanTestRumble);
+        _triggerWeaponLeftCommand = TriggerTestCommand(
+            AdaptiveTriggerEffects.Weapon(3, 7, 8),
+            AdaptiveTriggerEffects.Off,
+            "gatillo izquierdo firme");
+        _triggerWeaponRightCommand = TriggerTestCommand(
+            AdaptiveTriggerEffects.Off,
+            AdaptiveTriggerEffects.Weapon(3, 7, 8),
+            "gatillo derecho firme");
+        _triggerVibrationLeftCommand = TriggerTestCommand(
+            AdaptiveTriggerEffects.Vibration(2, 8, 30),
+            AdaptiveTriggerEffects.Off,
+            "gatillo izquierdo vibrando");
+        _triggerVibrationRightCommand = TriggerTestCommand(
+            AdaptiveTriggerEffects.Off,
+            AdaptiveTriggerEffects.Vibration(2, 8, 30),
+            "gatillo derecho vibrando");
+        _triggerFeedbackLeftCommand = TriggerTestCommand(
+            AdaptiveTriggerEffects.Feedback(5, 7),
+            AdaptiveTriggerEffects.Off,
+            "gatillo izquierdo con resistencia");
+        _triggerFeedbackRightCommand = TriggerTestCommand(
+            AdaptiveTriggerEffects.Off,
+            AdaptiveTriggerEffects.Feedback(5, 7),
+            "gatillo derecho con resistencia");
+        _triggerOffCommand = new AsyncCommand(
+            _ => AdaptiveTriggerTestAsync(
+                AdaptiveTriggerEffects.Off,
+                AdaptiveTriggerEffects.Off,
+                "gatillos liberados",
+                autoOff: false),
+            _ => CanTestAdaptiveTriggers);
+        _impulseLeftCommand = ImpulseTestCommand(1.0f, 0f, "gatillo izquierdo");
+        _impulseRightCommand = ImpulseTestCommand(0f, 1.0f, "gatillo derecho");
+        _impulseBothCommand = ImpulseTestCommand(1.0f, 1.0f, "ambos gatillos");
     }
 
     private bool CanTestRumble =>
         SelectedDevice is not null && _inputService is not null;
+
+    private bool CanTestAdaptiveTriggers => ShowAdaptiveTriggerTests;
+
+    private bool CanTestImpulseTriggers => ShowImpulseTriggerTests;
+
+    private AsyncCommand TriggerTestCommand(
+        AdaptiveTriggerChannel left,
+        AdaptiveTriggerChannel right,
+        string label) =>
+        new(_ => AdaptiveTriggerTestAsync(left, right, label),
+            _ => CanTestAdaptiveTriggers);
+
+    // Los efectos adaptativos son un estado persistente en el mando: la
+    // prueba los aplica y los apaga sola a los segundos para no dejar el
+    // gatillo bloqueado. «Apagar gatillos» los libera al instante.
+    private async Task AdaptiveTriggerTestAsync(
+        AdaptiveTriggerChannel left,
+        AdaptiveTriggerChannel right,
+        string label,
+        bool autoOff = true)
+    {
+        if (SelectedDevice is not { } device || _ledService is null)
+        {
+            return;
+        }
+
+        int generation = ++_triggerTestGeneration;
+        SonyLedApplyResult result = await _ledService.TrySetAdaptiveTriggersAsync(
+            device, left, right);
+        InputStatus = result == SonyLedApplyResult.Applied
+            ? $"Prueba de gatillo «{label}» enviada a {device.Name}. Pulsa el gatillo para sentirla."
+            : $"No se pudo aplicar el efecto de gatillo ({result}).";
+        (_logInputInfo ?? _logInputError)?.Invoke(
+            $"Prueba gatillo adaptativo «{label}» -> {device.Name}: {result}.");
+
+        if (!autoOff)
+        {
+            return;
+        }
+
+        await Task.Delay(4000);
+        if (generation != _triggerTestGeneration ||
+            SelectedDevice?.DeviceKey != device.DeviceKey ||
+            _ledService is null)
+        {
+            return;
+        }
+
+        await _ledService.TrySetAdaptiveTriggersAsync(
+            device, AdaptiveTriggerEffects.Off, AdaptiveTriggerEffects.Off);
+        InputStatus = "Efecto de gatillo de prueba desactivado.";
+    }
+
+    private AsyncCommand ImpulseTestCommand(
+        float leftLevel,
+        float rightLevel,
+        string label) =>
+        new(_ => ImpulseTriggerTestAsync(leftLevel, rightLevel, label),
+            _ => CanTestImpulseTriggers);
+
+    // GameInput.SetRumbleState fija los cuatro motores a la vez, así que la
+    // prueba de impulse también pone los de cuerpo a cero durante el pulso.
+    private async Task ImpulseTriggerTestAsync(
+        float leftLevel,
+        float rightLevel,
+        string label)
+    {
+        if (SelectedDevice is not { } device || _gameInputService is null)
+        {
+            return;
+        }
+
+        const int durationMs = 900;
+        if (!_gameInputService.TrySetRumble(
+                device.DevicePath, 0f, 0f, leftLevel, rightLevel))
+        {
+            InputStatus = "GameInput no tiene registrado este mando para impulse triggers.";
+            return;
+        }
+
+        InputStatus =
+            $"Impulse en {label} durante {durationMs} ms. " +
+            "Aprieta los gatillos para sentirlo.";
+        (_logInputInfo ?? _logInputError)?.Invoke(
+            $"Prueba impulse {label} -> {device.Name}: {durationMs} ms.");
+
+        await Task.Delay(durationMs);
+        if (SelectedDevice?.DeviceKey == device.DeviceKey)
+        {
+            _gameInputService.TrySetRumble(device.DevicePath, 0f, 0f, 0f, 0f);
+        }
+    }
 
     private async Task RumbleTestAsync(int lowMotor, int highMotor, int durationMs)
     {
@@ -435,7 +649,7 @@ public sealed class TesterViewModel : INotifyPropertyChanged
 
         bool sent = await _inputService.RumbleAsync(
             device.DeviceKey, lowMotor, highMotor, durationMs);
-        _logInputError?.Invoke(
+        (_logInputInfo ?? _logInputError)?.Invoke(
             "Prueba de vibración -> " + device.Name + ": " +
             (sent ? "enviada" : "no admitida por SDL") + " (" + durationMs + " ms).");
         if (device.IsVirtualGamepad)
@@ -609,11 +823,9 @@ public sealed class TesterViewModel : INotifyPropertyChanged
                 return;
             }
 
-            string? configuredType = _defaultVirtualGamepadType?.Invoke();
-            string virtualGamepadType = VirtualGamepadTypes.IsAuto(configuredType)
-                ? VirtualGamepadTypes.InferFromConnectedGamepad(device) ??
-                    VirtualGamepadTypes.Xbox360
-                : VirtualGamepadTypes.Normalize(configuredType);
+            string virtualGamepadType = _resolveVirtualGamepadType?.Invoke(device) ??
+                VirtualGamepadTypes.InferFromConnectedGamepad(device) ??
+                VirtualGamepadTypes.Xbox360;
             await _virtualGamepadService.StartAsync(device, virtualGamepadType);
             UpdateVirtualGamepadState(
                 $"Mando virtual {VirtualGamepadTypes.DisplayName(virtualGamepadType)} activo. El mando físico sigue conectado.");

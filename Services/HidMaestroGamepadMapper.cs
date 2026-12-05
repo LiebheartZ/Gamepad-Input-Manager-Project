@@ -25,20 +25,9 @@ public static class HidMaestroGamepadMapper
         var targetButtons = new HashSet<string>(StringComparer.Ordinal);
         foreach (GamepadControlOption source in GamepadControlCatalog.Buttons)
         {
-            if (source.InputName is null || !IsPressed(snapshot, source.InputName))
+            if (source.InputName is not null && IsPressed(snapshot, source.InputName))
             {
-                continue;
-            }
-
-            string target = mappingProfile?.ButtonMappings.TryGetValue(
-                source.Id,
-                out string? mappedTarget) == true
-                ? NormalizeButtonTarget(mappedTarget, source.Id)
-                : source.Id;
-            if (!string.Equals(target, GamepadControlCatalog.NoButtonTarget.Id, StringComparison.Ordinal) &&
-                GamepadControlCatalog.IsButtonTargetSupported(target, virtualGamepadType))
-            {
-                targetButtons.Add(target);
+                AddMappedButtonTarget(source.Id);
             }
         }
 
@@ -46,6 +35,11 @@ public static class HidMaestroGamepadMapper
         {
             foreach (string target in additionalTargetButtons)
             {
+                if (InjectedControlCatalog.IsInjectedButtonTarget(target))
+                {
+                    continue;
+                }
+
                 if (!string.Equals(target, GamepadControlCatalog.NoButtonTarget.Id, StringComparison.Ordinal) &&
                     GamepadControlCatalog.Buttons.Any(button => button.Id == target) &&
                     GamepadControlCatalog.IsButtonTargetSupported(target, virtualGamepadType))
@@ -129,12 +123,38 @@ public static class HidMaestroGamepadMapper
             ["leftTrigger"] = leftTrigger,
             ["rightTrigger"] = rightTrigger
         };
+
+        foreach (GamepadControlOption source in GamepadControlCatalog.DirectionalAxisButtons)
+        {
+            if (!GamepadControlCatalog.TryParseDirectionalAxisSource(
+                    source.Id, out string dirAxisId, out int dirSign))
+            {
+                continue;
+            }
+
+            double dirValue = sourceAxes.GetValueOrDefault(dirAxisId);
+            bool dirPressed = dirSign > 0
+                ? dirValue > GamepadControlCatalog.DirectionalAxisThreshold
+                : dirValue < -GamepadControlCatalog.DirectionalAxisThreshold;
+            if (dirPressed)
+            {
+                AddMappedButtonTarget(source.Id);
+            }
+        }
+
         var targetAxes = new Dictionary<string, double>(StringComparer.Ordinal);
         foreach ((string source, double value) in sourceAxes)
         {
-            string target = mappingProfile?.AxisMappings.TryGetValue(
+            string? mappedTarget = mappingProfile?.AxisMappings.TryGetValue(
                 source,
-                out string? mappedTarget) == true
+                out string? mapped) == true ? mapped : null;
+            if (InjectedControlCatalog.IsInjectedAxisTarget(mappedTarget))
+            {
+                // Movimiento del ratón: lo envía InputInjection, no el mando virtual.
+                continue;
+            }
+
+            string target = mappedTarget is not null
                 ? NormalizeAxisTarget(mappedTarget, source)
                 : source;
 
@@ -175,6 +195,30 @@ public static class HidMaestroGamepadMapper
             if (targetButtons.Contains(name))
             {
                 buttons |= target;
+            }
+        }
+
+        void AddMappedButtonTarget(string sourceId)
+        {
+            string? mappedTarget = mappingProfile?.ButtonMappings.TryGetValue(
+                sourceId,
+                out string? mapped) == true ? mapped : null;
+            if (InjectedControlCatalog.IsInjectedButtonTarget(mappedTarget) ||
+                GamepadControlCatalog.IsDirectionalAxisSource(mappedTarget) ||
+                GamepadControlCatalog.IsDirectionalAxisSource(sourceId) && mappedTarget is null)
+            {
+                // Los destinos teclado/ratón los gestiona InputInjection, no la salida virtual.
+                // Una fuente direccional sin destino explícito no produce botón.
+                return;
+            }
+
+            string target = mappedTarget is not null
+                ? NormalizeButtonTarget(mappedTarget, sourceId)
+                : sourceId;
+            if (!string.Equals(target, GamepadControlCatalog.NoButtonTarget.Id, StringComparison.Ordinal) &&
+                GamepadControlCatalog.IsButtonTargetSupported(target, virtualGamepadType))
+            {
+                targetButtons.Add(target);
             }
         }
 
@@ -236,8 +280,7 @@ public static class HidMaestroGamepadMapper
             }
         }
 
-        bool isDualShock = string.Equals(
-            virtualGamepadType, VirtualGamepadTypes.DualShock4, StringComparison.Ordinal);
+        bool isSony = VirtualGamepadTypes.IsSony(virtualGamepadType);
         AddButton(HMButton.A, "A / Cruz");
         AddButton(HMButton.B, "B / Círculo");
         AddButton(HMButton.X, "X / Cuadrado");
@@ -249,7 +292,7 @@ public static class HidMaestroGamepadMapper
         AddButton(HMButton.RightStick, "Stick der. (R3)");
         AddButton(HMButton.LeftBumper, "Hombro izq.");
         AddButton(HMButton.RightBumper, "Hombro der.");
-        if (isDualShock)
+        if (isSony)
         {
             AddButton(HMButton.Touchpad, "Panel táctil (clic)");
             AddButton(HMButton.Misc1, "Botón extra (Misc 1)");
@@ -274,7 +317,7 @@ public static class HidMaestroGamepadMapper
         AddDpadButton("Cruceta derecha", dpadRight);
 
         MotionSensorData? motion = null;
-        if (isDualShock)
+        if (isSony)
         {
             const double standardGravity = 9.80665;
             const double degToRad = 0.017453292519943295;
@@ -294,7 +337,7 @@ public static class HidMaestroGamepadMapper
         }
 
         TouchpadState? touchpad = null;
-        if (isDualShock)
+        if (isSony)
         {
             touchpad = new TouchpadState
             {
@@ -485,7 +528,7 @@ public static class HidMaestroGamepadMapper
     private static float ToTriggerValue(double value) =>
         (float)Math.Clamp(value, 0d, 1d);
 
-    private static (double X, double Y) ApplyDeadZone(double x, double y, double deadZone)
+    internal static (double X, double Y) ApplyDeadZone(double x, double y, double deadZone)
     {
         double magnitude = Math.Sqrt(x * x + y * y);
         if (deadZone >= 1d || magnitude <= deadZone)

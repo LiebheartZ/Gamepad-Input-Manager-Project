@@ -22,7 +22,8 @@ public enum AppDialogResult
     None,
     Ok,
     Yes,
-    No
+    No,
+    Cancel
 }
 
 public enum AppDialogIcon
@@ -34,17 +35,29 @@ public enum AppDialogIcon
     Question
 }
 
+public enum AppDialogButtonMode
+{
+    Ok,
+    YesNo,
+    YesNoCancel
+}
+
 public sealed class AppDialog : Window
 {
     private AppDialogResult _result;
+    private readonly AppDialogButtonMode _buttonMode;
 
     private AppDialog(
         string title,
         string message,
-        bool yesNo,
+        AppDialogButtonMode buttonMode,
+        string yesLabel,
+        string noLabel,
+        string cancelLabel,
         AppDialogIcon icon,
         Window? owner)
     {
+        _buttonMode = buttonMode;
         Title = title;
         Width = 460;
         SizeToContent = SizeToContent.Height;
@@ -133,40 +146,21 @@ public sealed class AppDialog : Window
             HorizontalAlignment = HorizontalAlignment.Right,
             Margin = new Thickness(0, 18, 0, 0)
         };
-        if (yesNo)
+        switch (_buttonMode)
         {
-            var noButton = new Button
-            {
-                MinWidth = 96,
-                Margin = new Thickness(0, 0, 8, 0),
-                Padding = new Thickness(12, 7, 12, 7),
-                Content = "No",
-                IsCancel = true
-            };
-            noButton.Click += (_, _) => { _result = AppDialogResult.No; Close(); };
-            var yesButton = new Button
-            {
-                MinWidth = 96,
-                Padding = new Thickness(12, 7, 12, 7),
-                Content = "Sí",
-                IsDefault = true
-            };
-            yesButton.Click += (_, _) => { _result = AppDialogResult.Yes; Close(); };
-            buttons.Children.Add(noButton);
-            buttons.Children.Add(yesButton);
-        }
-        else
-        {
-            var okButton = new Button
-            {
-                MinWidth = 96,
-                Padding = new Thickness(12, 7, 12, 7),
-                Content = "Aceptar",
-                IsDefault = true,
-                IsCancel = true
-            };
-            okButton.Click += (_, _) => { _result = AppDialogResult.Ok; Close(); };
-            buttons.Children.Add(okButton);
+            case AppDialogButtonMode.Ok:
+                AddDialogButton(buttons, "Aceptar", AppDialogResult.Ok,
+                    isDefault: true, isCancel: true);
+                break;
+            case AppDialogButtonMode.YesNo:
+                AddDialogButton(buttons, noLabel, AppDialogResult.No, isCancel: true);
+                AddDialogButton(buttons, yesLabel, AppDialogResult.Yes, isDefault: true);
+                break;
+            default:
+                AddDialogButton(buttons, cancelLabel, AppDialogResult.Cancel, isCancel: true);
+                AddDialogButton(buttons, noLabel, AppDialogResult.No);
+                AddDialogButton(buttons, yesLabel, AppDialogResult.Yes, isDefault: true);
+                break;
         }
 
         stack.Children.Add(buttons);
@@ -174,16 +168,72 @@ public sealed class AppDialog : Window
         Content = root;
     }
 
+    private void AddDialogButton(
+        StackPanel buttons,
+        string label,
+        AppDialogResult result,
+        bool isDefault = false,
+        bool isCancel = false)
+    {
+        var button = new Button
+        {
+            MinWidth = 96,
+            Margin = new Thickness(8, 0, 0, 0),
+            Padding = new Thickness(12, 7, 12, 7),
+            Content = label,
+            IsDefault = isDefault,
+            IsCancel = isCancel
+        };
+        button.Click += (_, _) => { _result = result; Close(); };
+        buttons.Children.Add(button);
+    }
+
     public static AppDialogResult Show(
         string title,
         string message,
         bool yesNo = false,
         AppDialogIcon icon = AppDialogIcon.Information,
-        Window? owner = null)
+        Window? owner = null,
+        string yesLabel = "Sí",
+        string noLabel = "No")
     {
-        var dialog = new AppDialog(title, message, yesNo, icon, owner);
+        var dialog = new AppDialog(
+            title,
+            message,
+            yesNo ? AppDialogButtonMode.YesNo : AppDialogButtonMode.Ok,
+            yesLabel,
+            noLabel,
+            "Cancelar",
+            icon,
+            owner);
         dialog.ShowDialog();
         return dialog._result;
+    }
+
+    /// <summary>Diálogo de tres opciones (p. ej. guardar / descartar /
+    /// cancelar). Si se cierra sin elegir se devuelve Cancel.</summary>
+    public static AppDialogResult ShowYesNoCancel(
+        string title,
+        string message,
+        string yesLabel = "Sí",
+        string noLabel = "No",
+        string cancelLabel = "Cancelar",
+        AppDialogIcon icon = AppDialogIcon.Question,
+        Window? owner = null)
+    {
+        var dialog = new AppDialog(
+            title,
+            message,
+            AppDialogButtonMode.YesNoCancel,
+            yesLabel,
+            noLabel,
+            cancelLabel,
+            icon,
+            owner);
+        dialog.ShowDialog();
+        return dialog._result == AppDialogResult.None
+            ? AppDialogResult.Cancel
+            : dialog._result;
     }
 
     public static bool Confirm(

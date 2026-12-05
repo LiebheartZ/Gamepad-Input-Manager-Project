@@ -19,6 +19,11 @@ public sealed record ConnectedGamepad
     public GamepadBatteryLevel BatteryLevel { get; init; } = GamepadBatteryLevel.Unknown;
     public int? BatteryPercent { get; init; }
     public bool BatteryCharging { get; init; }
+    /// <summary>
+    /// true mientras el sondeo de batería no ha producido un nivel fiable
+    /// (sin datos o lecturas espurias de 0 %). La UI muestra «analizando».
+    /// </summary>
+    public bool BatteryPending { get; init; }
     public string? VirtualLabel => IsVirtualGamepad ? "Mando virtual" : null;
     public string? ConnectionTransportText => ConnectionTransport switch
     {
@@ -32,6 +37,13 @@ public sealed record ConnectedGamepad
         get
         {
             string? transport = ConnectionTransportText;
+            if (BatteryPending)
+            {
+                return transport is null
+                    ? "Batería: analizando…"
+                    : $"Batería: analizando… · {transport}";
+            }
+
             if (BatteryPercent is int percent)
             {
                 string core = BatteryCharging
@@ -66,6 +78,7 @@ public sealed record ConnectedGamepad
     }
 
     public bool HasBatteryInfo =>
+        BatteryPending ||
         BatteryLevel != GamepadBatteryLevel.Unknown ||
         BatteryPercent is not null ||
         ConnectionTransportText is not null;
@@ -119,5 +132,34 @@ public sealed record ConnectedGamepad
 
             return HardwareIdLabel;
         }
+    }
+
+    /// <summary>
+    /// Determina si dos instancias SDL corresponden al mismo mando físico,
+    /// aunque la clave de dispositivo haya cambiado tras una reconexión.
+    /// </summary>
+    public bool IsSamePhysicalDeviceAs(ConnectedGamepad other)
+    {
+        if (!string.IsNullOrWhiteSpace(DevicePath) &&
+            string.Equals(DevicePath, other.DevicePath, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(SerialNumber) &&
+            !string.IsNullOrWhiteSpace(other.SerialNumber))
+        {
+            return string.Equals(SerialNumber, other.SerialNumber, StringComparison.Ordinal) &&
+                VendorId == other.VendorId &&
+                ProductId == other.ProductId;
+        }
+
+        return string.IsNullOrWhiteSpace(SerialNumber) &&
+            string.IsNullOrWhiteSpace(other.SerialNumber) &&
+            VendorId is not null &&
+            VendorId == other.VendorId &&
+            ProductId is not null &&
+            ProductId == other.ProductId &&
+            string.Equals(Name, other.Name, StringComparison.Ordinal);
     }
 }

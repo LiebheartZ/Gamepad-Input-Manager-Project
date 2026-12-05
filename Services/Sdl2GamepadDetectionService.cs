@@ -21,6 +21,10 @@ public sealed class Sdl2GamepadDetectionService : IGamepadDetectionService, IGam
     private readonly Dictionary<string, long> _batteryProbeLastMs = new(StringComparer.Ordinal);
     private readonly HashSet<int> _touchpadInstanceIds = [];
     private const long BatteryProbeIntervalMs = 5000;
+    // Mientras un dispositivo no haya entregado datos de batería válidos
+    // (típico tras conectar un DS4 por Bluetooth), se reintenta la sonda
+    // cada 1,5 s en lugar de esperar el intervalo normal.
+    private const long BatteryProbeRetryIntervalMs = 1500;
     private IReadOnlyList<ConnectedGamepad> _redundantInterfaces = [];
 
     public IReadOnlyList<ConnectedGamepad> RedundantInterfaces => _redundantInterfaces;
@@ -154,6 +158,8 @@ public sealed class Sdl2GamepadDetectionService : IGamepadDetectionService, IGam
             BatteryCharging = openJoystick.Device.BatteryCharging,
             Touchpad = ReadTouchpadSafe(openJoystick, instanceId)
         };
+        snapshot = MergeExtraButtons(snapshot, openJoystick.Device);
+        snapshot = RenameDualSenseButtons(snapshot, openJoystick.Device);
         return Task.FromResult<GamepadInputSnapshot?>(snapshot);
     }
 
@@ -573,10 +579,14 @@ public sealed class Sdl2GamepadDetectionService : IGamepadDetectionService, IGam
 
     private readonly HashSet<string> _extraMappingAttempts = new(StringComparer.Ordinal);
     private readonly Action<string>? _diagnosticLog;
+    private readonly GameInputExtraButtonService? _extraButtons;
 
-    public Sdl2GamepadDetectionService(Action<string>? diagnosticLog = null)
+    public Sdl2GamepadDetectionService(
+        Action<string>? diagnosticLog = null,
+        GameInputExtraButtonService? extraButtons = null)
     {
         _diagnosticLog = diagnosticLog;
+        _extraButtons = extraButtons;
     }
 
     private IntPtr TryOpenGameController(int joystickIndex, ConnectedGamepad device)
@@ -724,6 +734,71 @@ public sealed class Sdl2GamepadDetectionService : IGamepadDetectionService, IGam
             Motion = ReadMotion(gameController),
             BatteryLevel = ReadBatteryLevel(joystick)
         };
+    }
+
+    /// <summary>
+    /// Añade al snapshot los botones físicos extra que GameInput expone y SDL
+    /// no (Share del Xbox Series, etc.), correlacionados por la ruta HID del
+    /// dispositivo. Los mandos virtuales nunca reciben extras.
+    /// </summary>
+    private GamepadInputSnapshot MergeExtraButtons(
+        GamepadInputSnapshot snapshot, ConnectedGamepad device)
+    {
+        if (_extraButtons is null ||
+            device.IsVirtualGamepad ||
+            string.IsNullOrWhiteSpace(device.DevicePath))
+        {
+            return snapshot;
+        }
+
+        IReadOnlyList<GamepadButtonState> extras =
+            _extraButtons.GetExtraButtons(device.DevicePath);
+        if (extras.Count == 0)
+        {
+            return snapshot;
+        }
+
+        var merged = new List<GamepadButtonState>(snapshot.Buttons.Count + extras.Count);
+        merged.AddRange(snapshot.Buttons);
+        var existing = new HashSet<string>(StringComparer.Ordinal);
+        foreach (GamepadButtonState button in snapshot.Buttons)
+        {
+            existing.Add(button.Name);
+        }
+
+        bool added = false;
+        foreach (GamepadButtonState extra in extras)
+        {
+            if (existing.Add(extra.Name))
+            {
+                merged.Add(extra);
+                added = true;
+            }
+        }
+
+        return added ? snapshot with { Buttons = merged } : snapshot;
+    }
+
+    /// <summary>
+    /// En el DualSense el botón Misc1 de SDL es el micrófono físico: se
+    /// renombra para que aparezca como «Micrófono» en Tester, remapeo y
+    /// combos en lugar del genérico «Botón extra (Misc 1)».
+    /// </summary>
+    private static GamepadInputSnapshot RenameDualSenseButtons(
+        GamepadInputSnapshot snapshot, ConnectedGamepad device)
+    {
+        if (device.Name?.Contains("DualSense", StringComparison.OrdinalIgnoreCase) != true ||
+            !snapshot.Buttons.Any(button => button.Name == "Botón extra (Misc 1)"))
+        {
+            return snapshot;
+        }
+
+        var buttons = snapshot.Buttons
+            .Select(button => button.Name == "Botón extra (Misc 1)"
+                ? button with { Name = "Micrófono" }
+                : button)
+            .ToList();
+        return snapshot with { Buttons = buttons };
     }
 
     private static GamepadInputSnapshot ReadRawInput(IntPtr joystick)
@@ -880,7 +955,14 @@ public sealed class Sdl2GamepadDetectionService : IGamepadDetectionService, IGam
         {
             OpenJoystick openJoystick = pair.Value;
             string key = openJoystick.Device.DeviceKey;
-            if (_batteryProbeLastMs.TryGetValue(key, out long last) && now - last < BatteryProbeIntervalMs)
+            // Mientras la batería no tenga un nivel fiable se sondea a ritmo
+            // rápido: algunos mandos tardan en reportar datos o devuelven
+            // 0 % de forma espuria (p. ej. Xbox Series por XInput).
+            bool awaitingBatteryData = openJoystick.Device.BatteryPending;
+            long interval = awaitingBatteryData
+                ? BatteryProbeRetryIntervalMs
+                : BatteryProbeIntervalMs;
+            if (_batteryProbeLastMs.TryGetValue(key, out long last) && now - last < interval)
             {
                 continue;
             }
@@ -918,11 +1000,17 @@ public sealed class Sdl2GamepadDetectionService : IGamepadDetectionService, IGam
             }
 
             BatteryReading reading = GamepadBatteryProbe.Probe(openJoystick.Handle, openJoystick.Device, xinputUserIndex);
+            // «Vacío» (0 %) también se considera pendiente: un mando
+            // conectado no puede estar realmente al 0 %, así que se sigue
+            // sondeando hasta obtener un nivel fiable.
+            bool batteryPending = !openJoystick.Device.IsVirtualGamepad &&
+                reading.Level is GamepadBatteryLevel.Unknown or GamepadBatteryLevel.Empty;
             ConnectedGamepad updated = openJoystick.Device with
             {
                 BatteryLevel = reading.Level,
                 BatteryPercent = reading.Percent,
-                BatteryCharging = reading.Charging
+                BatteryCharging = reading.Charging,
+                BatteryPending = batteryPending
             };
             _openJoysticks[pair.Key] = openJoystick with { Device = updated };
         }

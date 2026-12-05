@@ -13,6 +13,7 @@ public sealed class GlobalPresetViewModel : INotifyPropertyChanged
     private readonly List<LedColorSlot> _ledPlayerColorSlots = [];
     private readonly AsyncCommand _saveCommand;
     private readonly AsyncCommand _pickLedManualColorCommand;
+    private readonly AsyncCommand _pickLedVirtualOffColorCommand;
     private readonly AsyncCommand _pickBatteryColorCommand;
     private bool _isDirty;
 
@@ -22,6 +23,9 @@ public sealed class GlobalPresetViewModel : INotifyPropertyChanged
         _saveCommand = new AsyncCommand(SaveAsync, () => _isDirty);
         _pickLedManualColorCommand = new AsyncCommand(
             () => PickManualColorAsync(),
+            () => true);
+        _pickLedVirtualOffColorCommand = new AsyncCommand(
+            () => PickVirtualOffColorAsync(),
             () => true);
         _pickBatteryColorCommand = new AsyncCommand(
             () => PickBatteryColorAsync(),
@@ -46,9 +50,13 @@ public sealed class GlobalPresetViewModel : INotifyPropertyChanged
     public string DisplayName => ControllerProfile.GlobalPresetName;
     public string ConnectionStatus => "Ajuste global";
     public bool IsGlobalPresetEditor => true;
+    public bool IsConnected => false;
+    public bool ShowTabConnectionBadge => false;
+    public bool CanDeleteFromTab => false;
     public bool IsDirty => _isDirty;
     public ICommand SaveCommand => _saveCommand;
     public ICommand PickLedManualColorCommand => _pickLedManualColorCommand;
+    public ICommand PickLedVirtualOffColorCommand => _pickLedVirtualOffColorCommand;
     public ICommand PickBatteryColorCommand => _pickBatteryColorCommand;
 
     public IReadOnlyList<LedModeOption> LedModeOptions { get; } =
@@ -105,6 +113,17 @@ public sealed class GlobalPresetViewModel : INotifyPropertyChanged
         new LedModeOption(ChargingLedEffects.Blink, "Parpadeo (pulsos)"),
         new LedModeOption(ChargingLedEffects.Fade, "Desvanecido")
     ];
+    public IReadOnlyList<SettingsViewModel.PollIntervalOption> LedUpdateIntervalOptions { get; } =
+    [
+        new(10, "10 ms - fluidez de consola"),
+        new(20, "20 ms - muy fluido"),
+        new(33, "33 ms - fluido"),
+        new(50, "50 ms - suave"),
+        new(75, "75 ms"),
+        new(90, "90 ms - predeterminado"),
+        new(150, "150 ms - pausado"),
+        new(300, "300 ms - mínimo consumo")
+    ];
     public IReadOnlyList<UnsavedDevicesOption> UnsavedDevicesOptions { get; } =
     [
         new UnsavedDevicesOption((int)GlobalPresetUnsavedMode.None, "No aplicar nada"),
@@ -135,12 +154,6 @@ public sealed class GlobalPresetViewModel : INotifyPropertyChanged
     {
         get => Settings.AutoHidePhysicalGamepad;
         set => MutateSettings(s => s with { AutoHidePhysicalGamepad = value });
-    }
-
-    public bool KeepHiddenOnExit
-    {
-        get => Settings.KeepHiddenOnExit;
-        set => MutateSettings(s => s with { KeepHiddenOnExit = value });
     }
 
     public bool RestartPhysicalDeviceOnVirtualStart
@@ -176,6 +189,45 @@ public sealed class GlobalPresetViewModel : INotifyPropertyChanged
     public string LedManualColorHex => Led.ManualColor ?? "FFFFFF";
     public Brush LedManualColorPreview { get; private set; } =
         LedColorSlot.BrushFromHex("FFFFFF");
+    public string LedVirtualOffColorHex => Led.VirtualOffColor ?? "FFFFFF";
+    public Brush LedVirtualOffColorPreview { get; private set; } =
+        LedColorSlot.BrushFromHex("FFFFFF");
+
+    public IReadOnlyList<VirtualGamepadTypeOption> AutoVirtualTypeOptions { get; } =
+        VirtualGamepadTypes.ConcreteOptions;
+
+    public string AutoVirtualTypeSony
+    {
+        get => VirtualGamepadTypes.NormalizeConfigured(
+            Settings.AutoVirtualTypeSony, VirtualGamepadTypes.DualShock4);
+        set => MutateSettings(s => s with
+        {
+            AutoVirtualTypeSony = VirtualGamepadTypes.NormalizeConfigured(
+                value, VirtualGamepadTypes.DualShock4)
+        });
+    }
+
+    public string AutoVirtualTypeMicrosoft
+    {
+        get => VirtualGamepadTypes.NormalizeConfigured(
+            Settings.AutoVirtualTypeMicrosoft, VirtualGamepadTypes.Xbox360);
+        set => MutateSettings(s => s with
+        {
+            AutoVirtualTypeMicrosoft = VirtualGamepadTypes.NormalizeConfigured(
+                value, VirtualGamepadTypes.Xbox360)
+        });
+    }
+
+    public string AutoVirtualTypeOther
+    {
+        get => VirtualGamepadTypes.NormalizeConfigured(
+            Settings.AutoVirtualTypeOther, VirtualGamepadTypes.Xbox360);
+        set => MutateSettings(s => s with
+        {
+            AutoVirtualTypeOther = VirtualGamepadTypes.NormalizeConfigured(
+                value, VirtualGamepadTypes.Xbox360)
+        });
+    }
 
     public int PowerOffIdleSeconds
     {
@@ -248,10 +300,10 @@ public sealed class GlobalPresetViewModel : INotifyPropertyChanged
         set => MutateSettings(s => s with { ChargingLedEffect = ChargingLedEffects.Normalize(value) });
     }
 
-    public bool LedEffectColorIntensity
+    public int LedUpdateIntervalMs
     {
-        get => Settings.LedEffectColorIntensity;
-        set => MutateSettings(s => s with { LedEffectColorIntensity = value });
+        get => LedUpdateIntervals.Normalize(Settings.LedUpdateIntervalMs);
+        set => MutateSettings(s => s with { LedUpdateIntervalMs = LedUpdateIntervals.Normalize(value) });
     }
 
     public bool BatteryNotifyEnabled
@@ -381,6 +433,13 @@ public sealed class GlobalPresetViewModel : INotifyPropertyChanged
             BatteryAlertColor = ControllerLedColor.NormalizeHex(Settings.BatteryAlertColor) ?? "FF453A",
             BatteryAlertEffect = BatteryAlertEffects.Normalize(Settings.BatteryAlertEffect),
             ChargingLedEffect = ChargingLedEffects.Normalize(Settings.ChargingLedEffect),
+            LedUpdateIntervalMs = LedUpdateIntervals.Normalize(Settings.LedUpdateIntervalMs),
+            AutoVirtualTypeSony = VirtualGamepadTypes.NormalizeConfigured(
+                Settings.AutoVirtualTypeSony, VirtualGamepadTypes.DualShock4),
+            AutoVirtualTypeMicrosoft = VirtualGamepadTypes.NormalizeConfigured(
+                Settings.AutoVirtualTypeMicrosoft, VirtualGamepadTypes.Xbox360),
+            AutoVirtualTypeOther = VirtualGamepadTypes.NormalizeConfigured(
+                Settings.AutoVirtualTypeOther, VirtualGamepadTypes.Xbox360),
             PowerOffIdleSeconds = ControllerPowerOff.Normalize(Settings.PowerOffIdleSeconds),
             InputPollIntervalMs = Settings.InputPollIntervalMs <= 0
                 ? 0
@@ -405,6 +464,7 @@ public sealed class GlobalPresetViewModel : INotifyPropertyChanged
     {
         ControllerLedSettings led = Led;
         LedManualColorPreview = LedColorSlot.BrushFromHex(led.ManualColor ?? "FFFFFF");
+        LedVirtualOffColorPreview = LedColorSlot.BrushFromHex(led.VirtualOffColor ?? "FFFFFF");
         foreach (LedColorSlot slot in _ledPlayerColorSlots)
         {
             slot.SetColor(led.PlayerColors.GetValueOrDefault(
@@ -415,6 +475,8 @@ public sealed class GlobalPresetViewModel : INotifyPropertyChanged
         BatteryAlertColorPreview = LedColorSlot.BrushFromHex(BatteryAlertColorHex);
         OnPropertyChanged(nameof(LedManualColorHex));
         OnPropertyChanged(nameof(LedManualColorPreview));
+        OnPropertyChanged(nameof(LedVirtualOffColorHex));
+        OnPropertyChanged(nameof(LedVirtualOffColorPreview));
         OnPropertyChanged(nameof(BatteryAlertColorHex));
         OnPropertyChanged(nameof(BatteryAlertColorPreview));
     }
@@ -425,6 +487,18 @@ public sealed class GlobalPresetViewModel : INotifyPropertyChanged
         if (picked is not null)
         {
             SetLed(l => l with { ManualColor = picked });
+            RefreshLedProperties();
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private Task PickVirtualOffColorAsync()
+    {
+        string? picked = PickColor(LedVirtualOffColorHex);
+        if (picked is not null)
+        {
+            SetLed(l => l with { VirtualOffColor = picked });
             RefreshLedProperties();
         }
 
@@ -480,7 +554,6 @@ public sealed class GlobalPresetViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(VibrationEnabled));
         OnPropertyChanged(nameof(AutoStartVirtualGamepad));
         OnPropertyChanged(nameof(AutoHidePhysicalGamepad));
-        OnPropertyChanged(nameof(KeepHiddenOnExit));
         OnPropertyChanged(nameof(RestartPhysicalDeviceOnVirtualStart));
         OnPropertyChanged(nameof(LedMode));
         OnPropertyChanged(nameof(LedBrightness));
@@ -495,7 +568,10 @@ public sealed class GlobalPresetViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(BatteryAlertEffectEnabled));
         OnPropertyChanged(nameof(BatteryAlertEffect));
         OnPropertyChanged(nameof(ChargingLedEffect));
-        OnPropertyChanged(nameof(LedEffectColorIntensity));
+        OnPropertyChanged(nameof(LedUpdateIntervalMs));
+        OnPropertyChanged(nameof(AutoVirtualTypeSony));
+        OnPropertyChanged(nameof(AutoVirtualTypeMicrosoft));
+        OnPropertyChanged(nameof(AutoVirtualTypeOther));
         OnPropertyChanged(nameof(BatteryNotifyEnabled));
         OnPropertyChanged(nameof(BatterySoundEnabled));
         OnPropertyChanged(nameof(IgnoreExternalColorSignals));
